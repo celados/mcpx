@@ -36,6 +36,7 @@ import {
 	RuntimeAuthentication,
 } from './runtime-authentication'
 import {
+	AuthorizationUnavailable,
 	CancelableFifo,
 	RuntimeCall,
 	RuntimeOperationError,
@@ -244,12 +245,18 @@ export class RuntimeSessionPool {
 				})
 				if (authorized === 'disconnected') return
 			} catch (error) {
+				const unavailable = error instanceof AuthorizationUnavailable
 				if (
-					!(error instanceof RuntimeOperationError) ||
-					error.code !== 'reauth-required'
+					!unavailable &&
+					(!(error instanceof RuntimeOperationError) ||
+						error.code !== 'reauth-required')
 				)
 					throw withAccount(error, account)
-				this.#markHealth(serverName, account, 'reauth')
+				this.#markHealth(
+					serverName,
+					account,
+					unavailable ? 'unreachable' : 'reauth',
+				)
 				failures.push(`${account}: ${error.message}`)
 				continue
 			}
@@ -470,7 +477,19 @@ export class RuntimeSessionPool {
 	): Promise<T> {
 		const label = await this.#label(serverName, account)
 		for (let retried = false; ; retried = true) {
-			const credential = await this.#resolveCredential(serverName, account)
+			let credential: AttemptCredential
+			try {
+				credential = await this.#resolveCredential(serverName, account)
+			} catch (error) {
+				// Nothing was sent: in rotation another Account may take the Call.
+				if (
+					mode === 'refresh' &&
+					error instanceof RuntimeOperationError &&
+					error.code === 'reauth-required'
+				)
+					throw new AccountFailover('reauth', error.code, error.message)
+				throw error
+			}
 			signal.throwIfAborted()
 			if (session.closing) {
 				throw new RuntimeOperationError(
@@ -559,14 +578,20 @@ export class RuntimeSessionPool {
 			const notifications = await flushNotificationBuffer(buffer)
 			const toolsChanged = buffer.toolsChanged() || session.pendingToolsChanged
 			session.pendingToolsChanged = false
+			// The tool ran: nothing after this line may fail the Call, or a 401 or
+			// 403 here would retry it, possibly on another Account.
 			if (toolsChanged) {
-				const listing = await listServer(connection.client)
-				await this.#stores.updateState((state) => {
-					state.schemas.servers[input.serverName] = observedSchema(
-						listing,
-						new Date().toISOString(),
-					)
-				})
+				try {
+					const listing = await listServer(connection.client)
+					await this.#stores.updateState((state) => {
+						state.schemas.servers[input.serverName] = observedSchema(
+							listing,
+							new Date().toISOString(),
+						)
+					})
+				} catch {
+					this.#signal(input.serverName, 'rejected')
+				}
 			}
 			const response: {
 				result: unknown
@@ -686,20 +711,25 @@ export class RuntimeSessionPool {
 		}
 		const selection = selectionOf(declared)
 		if (!selection) return { kind: 'single', account: undefined }
-		if (selection.strategy === 'pinned' || accounts.length <= 1)
+		// Rotation is refresh-only even over one Account; only a pin may open a
+		// browser. A server that never signed in has nothing to rotate yet.
+		if (selection.strategy === 'pinned' || accounts.length === 0)
 			return { kind: 'single', account: primaryAccount(declared) }
-		let order: string[]
-		if (selection.strategy === 'round-robin') {
-			const cursor = (this.#cursors.get(serverName) ?? 0) % accounts.length
-			this.#cursors.set(serverName, cursor + 1)
-			order = [...accounts.slice(cursor), ...accounts.slice(0, cursor)]
-		} else {
-			order = shuffle(accounts)
-		}
-		const usable = order.filter(
+		const usable = accounts.filter(
 			(account) => !this.accountHealth(serverName, account),
 		)
-		return { kind: 'rotate', accounts: usable.length > 0 ? usable : order }
+		// The cursor walks the usable Accounts, so a broken one is not a hole
+		// that sends two Calls in a row to its neighbour.
+		const pool = usable.length > 0 ? usable : accounts
+		let order: string[]
+		if (selection.strategy === 'round-robin') {
+			const cursor = (this.#cursors.get(serverName) ?? 0) % pool.length
+			this.#cursors.set(serverName, cursor + 1)
+			order = [...pool.slice(cursor), ...pool.slice(0, cursor)]
+		} else {
+			order = shuffle(pool)
+		}
+		return { kind: 'rotate', accounts: order }
 	}
 
 	/** The Account background and schema listings use; never advances rotation. */
@@ -967,7 +997,11 @@ function rejected(
 	if (mode === 'interactive') return error
 	const message = error instanceof Error ? error.message : String(error)
 	return new AccountFailover(
-		challenge.status === 403 ? 'scope' : 'reauth',
+		error instanceof AuthorizationUnavailable
+			? 'unreachable'
+			: challenge.status === 403
+				? 'scope'
+				: 'reauth',
 		'reauth-required',
 		challenge.status === 403 && challenge.scope
 			? `${message} (requires scope "${challenge.scope}")`

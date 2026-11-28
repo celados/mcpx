@@ -21,6 +21,17 @@ export class RuntimeOperationError extends Error {
 	}
 }
 
+/**
+ * A refresh-only authorization that failed for a reason the next attempt may
+ * not meet (network, token endpoint 5xx): not evidence the grant is gone.
+ */
+export class AuthorizationUnavailable extends RuntimeOperationError {
+	constructor(message: string) {
+		super('operation-failed', message)
+		this.name = 'AuthorizationUnavailable'
+	}
+}
+
 type Executor = (signal: AbortSignal) => Promise<unknown>
 type QueueEntry = {
 	call: RuntimeCall

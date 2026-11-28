@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import type { RuntimeFrame, RuntimeIntent } from '../src/runtime-protocol'
 
+import { writeOAuthGrant } from '../src/accounts'
 import { McpRuntime } from '../src/runtime'
 import { createInMemoryRuntimeCaller } from '../src/runtime-caller'
 import { openRuntimeStores } from '../src/runtime-stores'
@@ -199,6 +200,62 @@ describe('Runtime accounts', () => {
 					accounts: { default: 'reauth-required', b: 'reauth-required' },
 				},
 			},
+		})
+	})
+
+	it('refuses a schema resync for an unknown Account before signing in', async () => {
+		const runtime = await bearerRuntime()
+		expect(
+			await run(runtime, {
+				op: 'syncSchemas',
+				serverNames: ['posthog'],
+				account: 'typo',
+			}),
+		).toMatchObject({
+			result: {
+				status: 'completed',
+				failed: [
+					{
+						serverName: 'posthog',
+						message: expect.stringContaining('Unknown account "typo"'),
+					},
+				],
+			},
+		})
+	})
+
+	it('drops a grant for an Account removed while its sign-in ran', async () => {
+		const root = await tempRoot()
+		const stores = await openRuntimeStores(root)
+		await stores.updateState((state) => {
+			state.registry.servers.h = {
+				url: 'http://127.0.0.1:1/mcp',
+				auth: {
+					kind: 'oauth',
+					accounts: ['default'],
+					selection: { strategy: 'pinned', account: 'default' },
+				},
+			}
+		})
+		const tokens = {
+			tokens: { value: { access_token: 'late', token_type: 'Bearer' } },
+		}
+		await stores.updateState((state) => {
+			writeOAuthGrant(state, 'h', 'gone', tokens)
+		})
+		let state = await stores.readState()
+		expect(state.registry.servers.h).toMatchObject({
+			auth: { accounts: ['default'] },
+		})
+		expect(state.credentials.oauth.h).toBeUndefined()
+
+		// An explicit add may create it.
+		await stores.updateState((state) => {
+			writeOAuthGrant(state, 'h', 'new', tokens, { create: true })
+		})
+		state = await stores.readState()
+		expect(state.registry.servers.h).toMatchObject({
+			auth: { accounts: ['default', 'new'] },
 		})
 	})
 

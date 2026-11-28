@@ -95,8 +95,9 @@ Each Call keeps the set of Accounts it has tried; at most one attempt each.
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | 401, refresh impossible or rejected (`invalid_grant`, no refresh token, missing grant), bearer 401 | mark `a` **reauth-required**; next Account |
 | 403 `insufficient_scope`                                                                           | skip `a` for this Call only; never marked  |
-| network error, 5xx, timeout before execution                                                       | 30 s cooldown on `a`; next Account         |
-| tool result, including `isError`                                                                   | final; no failover (the request ran)       |
+| cannot connect, or token endpoint unreachable / 5xx during refresh                                 | 30 s cooldown on `a`; next Account         |
+| credential missing before sending (unset env, token expired while queued)                          | mark `a` **reauth-required**; next Account |
+| tool result, including `isError`, even if a schema refresh after it fails                          | final; no failover (the request ran)       |
 
 A challenge means the request was never executed (ADR 0008), so retrying on
 another Account is safe. A reauth-required mark clears on a successful sign-in

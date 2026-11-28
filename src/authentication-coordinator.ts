@@ -115,6 +115,11 @@ export class AuthenticationCoordinator {
 		return this.#running.size
 	}
 
+	/** Resolves once the flow running for `identity`, if any, has ended. */
+	async settled(identity: string): Promise<void> {
+		await this.#flows.get(identity)?.run
+	}
+
 	/** The mode of the flow a caller joining `identity` now would wait on. */
 	modeOf(identity: string): AuthenticationMode | undefined {
 		return this.#flows.get(identity)?.mode

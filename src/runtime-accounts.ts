@@ -122,6 +122,11 @@ export class RuntimeAccounts {
 				const current = state.registry.servers[serverName]
 				if (current?.transport === 'stdio' || current?.auth.kind !== 'bearer')
 					throw noAccounts(serverName)
+				if (current.auth.accounts.includes(account))
+					throw new RuntimeOperationError(
+						'operation-failed',
+						`${serverName} already has account ${account}.`,
+					)
 				current.auth.accounts.push(account)
 				if (credential.kind === 'env') {
 					current.auth.sources[account] = credential
@@ -138,7 +143,7 @@ export class RuntimeAccounts {
 				'operation-failed',
 				`${serverName} signs in through OAuth; omit bearer.`,
 			)
-		const outcome = await this.#signIn(serverName, account, caller)
+		const outcome = await this.#signIn(serverName, account, caller, true)
 		if (outcome === 'disconnected') return undefined
 		return this.#summary(serverName, account, 'signed-in')
 	}
@@ -273,6 +278,7 @@ export class RuntimeAccounts {
 		serverName: string,
 		account: string,
 		caller: RuntimeCaller,
+		create = false,
 	): Promise<'ready' | 'disconnected'> {
 		const report = (progress: Parameters<typeof progressEvent>[0]) =>
 			void caller
@@ -285,6 +291,7 @@ export class RuntimeAccounts {
 		const outcome = await this.#authentication.authorize(serverName, caller, {
 			account,
 			signIn: true,
+			create,
 			onProgress: report,
 		})
 		if (outcome === 'disconnected') return outcome

@@ -344,6 +344,70 @@ describe('Runtime session pool', () => {
 		expect(message).toContain('2: ')
 	})
 
+	it('never replays a Call whose tool ran, even if the schema refresh is rejected', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		const ran: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) => {
+				const token = options?.token ?? ''
+				const connection = fakeConnection(async () => {
+					ran.push(token)
+					options?.onNotification?.({
+						method: 'notifications/tools/list_changed',
+					} as never)
+					return 'created'
+				})
+				;(connection.client as { listTools?: unknown }).listTools =
+					async () => {
+						throw new AuthorizationChallengeError({ status: 403 })
+					}
+				return connection
+			},
+		})
+		const caller = createInMemoryRuntimeCaller('once')
+		await pool.call(new RuntimeCall(caller), {
+			serverName: 'fixture',
+			toolName: 'create',
+			input: {},
+		})
+		expect(ran).toEqual(['token-a'])
+		expect(resultOf(caller)).toMatchObject({ result: 'created', account: '1' })
+	})
+
+	it('walks the cursor over usable Accounts only', async () => {
+		const stores = await createStores({
+			url: 'http://127.0.0.1:1/mcp',
+			auth: {
+				kind: 'bearer',
+				strategy: 'round-robin',
+				confidence: 'configured',
+				credentials: ['a', 'b', 'c'].map((value) => ({
+					kind: 'literal',
+					value: `token-${value}`,
+				})),
+			},
+		})
+		const observed: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) =>
+				fakeConnection(async () => {
+					const token = options?.token ?? ''
+					if (token === 'token-a')
+						throw new AuthorizationChallengeError({ status: 401 })
+					observed.push(token)
+					return 'ok'
+				}),
+		})
+		for (const id of ['1', '2', '3', '4'])
+			await pool.call(new RuntimeCall(createInMemoryRuntimeCaller(id)), {
+				serverName: 'fixture',
+				toolName: 'echo',
+				input: {},
+			})
+		// Account 1 fails over to 2 once, then sits out: 3, 2, 3 — never 2, 2.
+		expect(observed).toEqual(['token-b', 'token-c', 'token-b', 'token-c'])
+	})
+
 	it('uses the pinned Account, and an explicit Account for one Call', async () => {
 		const stores = await createStores(twoBearerAccounts())
 		await stores.updateState((state) => {

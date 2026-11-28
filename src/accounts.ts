@@ -78,7 +78,14 @@ export function writeOAuthGrant(
 	serverName: string,
 	account: string,
 	next: OAuthGrant | undefined,
+	options: { create?: boolean } = {},
 ): void {
+	// Only an explicit add, or a server's first sign-in, may create an Account:
+	// a flow that outlived its Account's removal must not bring it back.
+	const server = state.registry.servers[serverName]
+	const declared = accountsOf(server)
+	if (!options.create && declared.length > 0 && !declared.includes(account))
+		return
 	const credentials = state.credentials
 	const entry = (credentials.oauth[serverName] ??= { accounts: {} })
 	const current = oauthGrantOf(entry, account)

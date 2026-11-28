@@ -2,6 +2,7 @@ import type { RuntimeCaller } from './runtime-caller'
 import type { RuntimeError, RuntimeIntent } from './runtime-protocol'
 import type { RuntimeStores } from './runtime-stores'
 
+import { accountsOf, selectionOf } from './accounts'
 import { discoverServer, observedSchema } from './discovery'
 import { RuntimeAccounts } from './runtime-accounts'
 import { progressEvent, RuntimeAuthentication } from './runtime-authentication'
@@ -134,6 +135,8 @@ export class McpRuntime {
 						result.server,
 						upsert,
 					)
+					// A re-added server's sessions belong to its old credentials.
+					await this.#sessions.evict(intent.serverName)
 					const added: Record<string, unknown> = {
 						server: intent.serverName,
 						transport: result.server.transport ?? 'http',
@@ -328,13 +331,27 @@ export class McpRuntime {
 				if (disconnected || stopped) return
 				try {
 					report(name, 'checking', 'checking credentials')
-					const account =
-						options.account ??
-						this.#sessions.listingAccount(
-							name,
-							(await this.#stores.registry.read()).servers[name],
+					const declared = (await this.#stores.registry.read()).servers[name]
+					const accounts = accountsOf(declared)
+					if (
+						options.account !== undefined &&
+						!accounts.includes(options.account)
+					)
+						throw new RuntimeOperationError(
+							'operation-failed',
+							`Unknown account "${options.account}" for ${name}. Accounts: ${accounts.join(', ') || 'none'}.`,
 						)
+					const account =
+						options.account ?? this.#sessions.listingAccount(name, declared)
+					// Like the Call it precedes, a rotating server lists refresh-only.
+					const strategy = selectionOf(declared)?.strategy
+					const interactive =
+						options.account !== undefined ||
+						accounts.length === 0 ||
+						strategy === undefined ||
+						strategy === 'pinned'
 					const authorize: Parameters<RuntimeAuthentication['authorize']>[2] = {
+						interactive,
 						onProgress: (progress) =>
 							report(
 								progress.serverName,
@@ -354,7 +371,7 @@ export class McpRuntime {
 					const listing = await this.#sessions.listServer(
 						name,
 						caller,
-						account ? { account } : {},
+						account ? { account, interactive } : { interactive },
 					)
 					const tools = listing.tools
 					await this.#stores.updateState((state) => {

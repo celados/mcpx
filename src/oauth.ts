@@ -12,6 +12,7 @@ import {
 	auth,
 	computeScopeUnion,
 	isStrictScopeSuperset,
+	OAuthError,
 } from '@modelcontextprotocol/client'
 import { randomBytes } from 'node:crypto'
 
@@ -144,7 +145,10 @@ export async function authorizeOAuth(
 			if ((await auth(provider, base)) === 'AUTHORIZED') return
 		} catch (error) {
 			if (signal.aborted) throw signal.reason ?? error
-			if (options.interactive === false) throw new InteractionRequired()
+			// Refresh-only callers must tell a refused grant (sign in again) from a
+			// token endpoint that is merely unavailable (try again later).
+			if (options.interactive === false)
+				throw refusedGrant(error) ? new InteractionRequired() : error
 			// A revoked grant is repaired by a fresh authorization, not by asking the
 			// user to remove and re-add the server.
 			options.report({
@@ -183,6 +187,16 @@ export async function authorizeOAuth(
 	} finally {
 		callback.close()
 	}
+}
+
+const TRANSIENT_OAUTH_CODES = new Set([
+	'server_error',
+	'temporarily_unavailable',
+])
+
+function refusedGrant(error: unknown): boolean {
+	if (error instanceof InteractionRequired) return true
+	return error instanceof OAuthError && !TRANSIENT_OAUTH_CODES.has(error.code)
 }
 
 export class InteractionRequired extends Error {

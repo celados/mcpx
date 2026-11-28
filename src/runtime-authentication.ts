@@ -23,7 +23,7 @@ import {
 } from './accounts'
 import { AuthenticationCoordinator } from './authentication-coordinator'
 import { authorizeOAuth, InteractionRequired, oauthAccessToken } from './oauth'
-import { RuntimeOperationError } from './runtime-call'
+import { AuthorizationUnavailable, RuntimeOperationError } from './runtime-call'
 
 export type AuthorizationProgress = AuthenticationProgress & {
 	serverName: string
@@ -44,6 +44,8 @@ export type AuthorizeOptions = {
 	 * `reauth-required`; never open a browser. Defaults to `true`.
 	 */
 	interactive?: boolean
+	/** `@account.add`: the sign-in may declare a new Account. */
+	create?: boolean
 	signal?: AbortSignal
 	onProgress?: (progress: AuthorizationProgress) => void
 }
@@ -161,7 +163,7 @@ export class RuntimeAuthentication {
 					await this.#authorizeOAuth({
 						serverName,
 						serverUrl: new URL(server.url),
-						grants: this.#grantStore(serverName, account),
+						grants: this.#grantStore(serverName, account, options.create),
 						challenge,
 						signIn,
 						interactive: mode === 'interactive',
@@ -179,6 +181,10 @@ export class RuntimeAuthentication {
 				} catch (error) {
 					if (error instanceof InteractionRequired)
 						throw reauthRequired(label, 'browser sign-in required')
+					if (mode === 'refresh' && !signal.aborted)
+						throw new AuthorizationUnavailable(
+							`token refresh for ${label} failed: ${error instanceof Error ? error.message : String(error)}`,
+						)
 					throw error
 				}
 				if (mode === 'interactive')
@@ -193,6 +199,9 @@ export class RuntimeAuthentication {
 		})
 
 		const mode: AuthenticationMode = interactive ? 'interactive' : 'refresh'
+		// A sign-in asks for a new grant: a refresh already running cannot be it.
+		if (signIn && this.#coordinator.modeOf(identity) === 'refresh')
+			await this.#coordinator.settled(identity)
 		const joined = this.#coordinator.modeOf(identity) ?? mode
 		try {
 			return await this.#join(
@@ -268,7 +277,11 @@ export class RuntimeAuthentication {
 	 * declares the Account (and an unauthenticated server as OAuth) in the same
 	 * commit.
 	 */
-	#grantStore(serverName: string, account: string): OAuthGrantStore {
+	#grantStore(
+		serverName: string,
+		account: string,
+		create = false,
+	): OAuthGrantStore {
 		return {
 			read: async () =>
 				readOAuthGrant(
@@ -281,7 +294,7 @@ export class RuntimeAuthentication {
 					const next = change(
 						readOAuthGrant(state.credentials, serverName, account),
 					)
-					writeOAuthGrant(state, serverName, account, next)
+					writeOAuthGrant(state, serverName, account, next, { create })
 				}),
 		}
 	}
@@ -314,6 +327,7 @@ export function reauthRequired(
 }
 
 function authorizationFailure(serverName: string, error: unknown): Error {
+	if (error instanceof AuthorizationUnavailable) return error
 	if (error instanceof RuntimeOperationError) {
 		if (error.code === 'timeout') {
 			return new RuntimeOperationError(
