@@ -68,14 +68,14 @@ read with own-property lookups only. The first Account is `default` unless named
 2. `pinned` → the pinned Account.
 3. `round-robin` / `random` → a usable Account (below). If none is usable,
    first try a silent refresh on each Account that has a refresh token; if
-   still none, fail `reauth-required` listing every Account with its `@login`
+   still none, fail `reauth-required` listing every Account with its `@account.login`
    command.
 
 ### Authorization modes
 
 `RuntimeAuthentication.authorize` takes `interactive: boolean`.
 
-- **Interactive** (pinned, explicit override, `@login`, `@account.add`): ADR
+- **Interactive** (pinned, explicit override, `@account.login`, `@account.add`): ADR
   0008 unchanged: refresh silently, else start or join the browser flow and wait.
 - **Refresh-only** (rotation, background schema upkeep): refresh silently; never
   open a browser.
@@ -102,7 +102,7 @@ Each Call keeps the set of Accounts it has tried; at most one attempt each.
 A challenge means the request was never executed (ADR 0008), so retrying on
 another Account is safe. A reauth-required mark clears on a successful sign-in
 or refresh of that Account. If every Account lacks a scope, the error names the
-scope and suggests `@login` on a chosen Account.
+scope and suggests `@account.login` on a chosen Account.
 
 Failover is an outer loop around queue attempts: each attempt is enqueued on
 the session of its Account; `RuntimeCall` keeps one lifecycle.
@@ -224,12 +224,12 @@ One journaled commit at Runtime start, covering v1/v2/v3 inputs:
 - `none` server holding a grant (mid-promotion) → promoted the same way;
 - single bearer → Account `default`, pinned; several → Accounts `1..n`, round-robin;
 - duplicates such as `higgsfield2` are left alone; the user consolidates by
-  `@account.add` then `@remove`.
+  `@account.add` then `@server.remove`.
 
 ## Decisions to record
 
 - ADR 0012 _A server holds named Accounts; selection is declared_: Credential
-  Identity is `(server, account)` (refines GLOSSARY and ADR 0004); `@login`
+  Identity is `(server, account)` (refines GLOSSARY and ADR 0004); `@account.login`
   re-signs an existing Account and switching is `@account.select` (refines ADR
   0010); rotation and background work authorize refresh-only (limits ADR 0008).
 - GLOSSARY: add **Account**, **Account Selection**; update **Credential Identity**.
