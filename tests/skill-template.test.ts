@@ -35,7 +35,8 @@ describe('mcpx skill template', () => {
 					url: 'https://mcp.posthog.com/mcp',
 					auth: {
 						kind: 'bearer',
-						credentials: [{ kind: 'env', name: 'POSTHOG_TOKEN' }],
+						accounts: ['default'],
+						sources: { default: { kind: 'env', name: 'POSTHOG_TOKEN' } },
 					},
 				},
 				sentry: {
@@ -76,12 +77,12 @@ describe('mcpx skill template', () => {
 		)
 		expect(servers).toContain('mcpx @schema')
 		expect(servers).toContain(
-			`mcpx @add '{"name":"posthog","url":"https://mcp.posthog.com/mcp","bearer":"env:POSTHOG_TOKEN"}'`,
+			`mcpx @server.add '{"server":"posthog","url":"https://mcp.posthog.com/mcp","bearer":"env:POSTHOG_TOKEN"}'`,
 		)
 		expect(servers).toContain(
-			`mcpx @add '{"name":"sentry","url":"https://mcp.sentry.dev/mcp"}'`,
+			`mcpx @server.add '{"server":"sentry","url":"https://mcp.sentry.dev/mcp"}'`,
 		)
-		expect(servers).toContain(`mcpx @login "{ name: '<server>' }"`)
+		expect(servers).toContain(`mcpx @account.login "{ server: '<server>' }"`)
 		expect(servers).not.toContain('@refresh')
 	})
 
@@ -105,19 +106,18 @@ describe('mcpx skill template', () => {
 				url: 'https://mcp.posthog.com/mcp',
 				auth: {
 					kind: 'bearer',
-					credentials: [
-						{ kind: 'literal', value: 'sk-super-secret' },
-						{ kind: 'stored', key: 'posthog:bearer:0' },
-					],
+					accounts: ['1', '2'],
+					sources: { '1': { kind: 'stored' }, '2': { kind: 'stored' } },
+					selection: { strategy: 'round-robin' },
 				},
 			},
 		})
 
 		expect(servers).toContain(
-			`mcpx @add '{"name":"posthog","url":"https://mcp.posthog.com/mcp"}'`,
+			`mcpx @server.add '{"server":"posthog","url":"https://mcp.posthog.com/mcp"}'`,
 		)
 		expect(servers).not.toContain('sk-super-secret')
-		expect(servers).not.toContain('posthog:bearer:0')
+		expect(servers).not.toContain('posthog-secret-key')
 		expect(servers).toContain(
 			'This server requires a bearer token that was not stored as an environment reference.',
 		)
@@ -139,7 +139,7 @@ describe('mcpx skill template', () => {
 		})
 
 		expect(servers).toContain(
-			`mcpx @add '{"name":"open-design","transport":"stdio","command":"node","args":["/Users/dio/open-design/cli.js","mcp"]}'`,
+			`mcpx @server.add '{"server":"open-design","transport":"stdio","command":"node","args":["/Users/dio/open-design/cli.js","mcp"]}'`,
 		)
 		expect(servers).toContain('machine-local paths')
 		expect(servers).not.toContain('super-secret-env')
@@ -151,14 +151,14 @@ describe('mcpx skill template', () => {
 				url: 'https://example.test/mcp?x=1&y=2',
 			}),
 		).toBe(
-			`mcpx @add '{"name":"docs","url":"https://example.test/mcp?x=1&y=2"}'`,
+			`mcpx @server.add '{"server":"docs","url":"https://example.test/mcp?x=1&y=2"}'`,
 		)
 	})
 
 	it('falls back when a selected server has no declaration', () => {
 		const servers = buildServersReferenceMarkdown(['custom'])
 		expect(servers).toContain('### custom')
-		expect(servers).toContain('No stored `@add` recipe')
+		expect(servers).toContain('No stored `@server.add` recipe')
 	})
 
 	it('parses selected servers from existing skill frontmatter', () => {

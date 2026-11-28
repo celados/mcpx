@@ -57,7 +57,7 @@ describe('Runtime authentication', () => {
 		servers.push(fixture)
 		issuer = `http://127.0.0.1:${fixture.port}`
 		const stores = await createStores(
-			{ fixture: { url: `${issuer}/mcp`, auth: { kind: 'oauth' } } },
+			{ fixture: oauthServer(`${issuer}/mcp`) },
 			{ fixture: expiredGrant() },
 		)
 		const runtime = new McpRuntime(stores)
@@ -80,8 +80,8 @@ describe('Runtime authentication', () => {
 
 		expect(refreshRequests).toBe(1)
 		expect(
-			(await stores.credentials.read()).oauth.fixture?.tokens?.value
-				.access_token,
+			(await stores.credentials.read()).oauth.fixture?.accounts.default?.tokens
+				?.value.access_token,
 		).toBe('rotated-access')
 		expect(callers.every((caller) => terminalFrames(caller).length === 1)).toBe(
 			true,
@@ -323,14 +323,14 @@ describe('Runtime authentication', () => {
 				url: 'http://127.0.0.1:1/mcp',
 				auth: {
 					kind: 'bearer',
-					strategy: 'round-robin',
-					confidence: 'configured',
-					credentials: [{ kind: 'stored', key: 'fixture:bearer:0' }],
+					accounts: ['default'],
+					sources: { default: { kind: 'stored' } },
+					selection: { strategy: 'pinned', account: 'default' },
 				},
 			},
 		})
 		await stores.updateState((state) => {
-			state.credentials.bearer['fixture:bearer:0'] = 'static'
+			state.credentials.bearer.fixture = { default: 'static' }
 		})
 		const authentication = new RuntimeAuthentication(stores, {
 			authorizeOAuth: async () => {
@@ -420,7 +420,7 @@ describe('Runtime authentication', () => {
 				error: {
 					code: 'reauth-required',
 					message:
-						'Credentials for fixture must be refreshed: OAuth client credentials must be entered interactively (Interactive terminal required.). Run mcpx @login in a terminal',
+						'Credentials for fixture must be refreshed: OAuth client credentials must be entered interactively (Interactive terminal required.). Run mcpx @account.login in a terminal',
 				},
 			},
 		])
@@ -503,14 +503,26 @@ describe('Runtime authentication', () => {
 		const stores = await openRuntimeStores(root)
 		await stores.updateState((state) => {
 			Object.assign(state.registry.servers, declared)
-			Object.assign(state.credentials.oauth, oauth)
+			for (const [name, grant] of Object.entries(oauth)) {
+				state.credentials.oauth[name] = { accounts: { default: grant } }
+				const server = state.registry.servers[name]
+				if (server?.transport !== 'stdio' && server?.auth.kind === 'oauth')
+					server.auth.accounts = ['default']
+			}
 		})
 		return stores
 	}
 })
 
 function oauthServer(url = 'http://127.0.0.1:1/mcp'): DeclaredServer {
-	return { url, auth: { kind: 'oauth' } }
+	return {
+		url,
+		auth: {
+			kind: 'oauth',
+			accounts: [],
+			selection: { strategy: 'pinned', account: 'default' },
+		},
+	}
 }
 
 function expiredGrant(): OAuthGrant {

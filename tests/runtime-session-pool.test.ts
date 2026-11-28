@@ -189,20 +189,8 @@ describe('Runtime session pool', () => {
 		expect(closed).toBe(1)
 	})
 
-	it('rotates bearer credentials only at queued-to-active ownership', async () => {
-		const stores = await createStores({
-			url: 'http://127.0.0.1:1/mcp',
-			auth: {
-				kind: 'bearer',
-				strategy: 'round-robin',
-				confidence: 'configured',
-				credentials: [
-					{ kind: 'literal', value: 'token-a' },
-					{ kind: 'literal', value: 'token-b' },
-				],
-			},
-		})
-		let authorization = ''
+	it('rotates Accounts round-robin, each on its own session', async () => {
+		const stores = await createStores(twoBearerAccounts())
 		let releaseFirst = () => {}
 		const firstBlocked = new Promise<void>((resolve) => {
 			releaseFirst = resolve
@@ -210,41 +198,254 @@ describe('Runtime session pool', () => {
 		const observed: string[] = []
 		const pool = new RuntimeSessionPool(stores, {
 			connect: async (_server, options) => {
-				authorization = options?.token ?? ''
-				return {
-					...fakeConnection(async (params) => {
-						observed.push(`${params.name}:${authorization}`)
-						if (params.name === 'first') await firstBlocked
-						return 'ok'
-					}),
-					updateToken: (token) => {
-						authorization = token ?? ''
-					},
-				}
+				const token = options?.token ?? ''
+				return fakeConnection(async (params) => {
+					observed.push(`${params.name}:${token}`)
+					if (params.name === 'first') await firstBlocked
+					return 'ok'
+				})
 			},
 		})
-		const first = pool.call(
-			new RuntimeCall(createInMemoryRuntimeCaller('first')),
-			{
-				serverName: 'fixture',
-				toolName: 'first',
-				input: {},
-			},
-		)
+		const firstCaller = createInMemoryRuntimeCaller('first')
+		const first = pool.call(new RuntimeCall(firstCaller), {
+			serverName: 'fixture',
+			toolName: 'first',
+			input: {},
+		})
 		await waitFor(() => observed.length === 1)
-		const second = pool.call(
-			new RuntimeCall(createInMemoryRuntimeCaller('second')),
-			{
-				serverName: 'fixture',
-				toolName: 'second',
-				input: {},
-			},
-		)
-		await Bun.sleep(5)
-		expect(observed).toEqual(['first:token-a'])
-		releaseFirst()
-		await Promise.all([first, second])
+		// Account 2 has its own session, so it does not queue behind account 1.
+		const secondCaller = createInMemoryRuntimeCaller('second')
+		await pool.call(new RuntimeCall(secondCaller), {
+			serverName: 'fixture',
+			toolName: 'second',
+			input: {},
+		})
 		expect(observed).toEqual(['first:token-a', 'second:token-b'])
+		releaseFirst()
+		await first
+		expect(resultOf(firstCaller)).toMatchObject({ account: '1' })
+		expect(resultOf(secondCaller)).toMatchObject({ account: '2' })
+		expect(
+			pool
+				.status()
+				.map((session) => session.account)
+				.sort(),
+		).toEqual(['1', '2'])
+	})
+
+	it('fails a rejected Account over to the next and skips it afterwards', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		const observed: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) => {
+				const token = options?.token ?? ''
+				return fakeConnection(async (params) => {
+					observed.push(`${params.name}:${token}`)
+					if (token === 'token-a')
+						throw new AuthorizationChallengeError({ status: 401 })
+					return 'ok'
+				})
+			},
+		})
+		const caller = createInMemoryRuntimeCaller('first')
+		await pool.call(new RuntimeCall(caller), {
+			serverName: 'fixture',
+			toolName: 'echo',
+			input: {},
+		})
+		expect(resultOf(caller)).toMatchObject({ result: 'ok', account: '2' })
+		expect(pool.accountHealth('fixture', '1')).toBe('reauth-required')
+
+		// The cursor now points at account 1, but it sits out of rotation.
+		const next = createInMemoryRuntimeCaller('next')
+		await pool.call(new RuntimeCall(next), {
+			serverName: 'fixture',
+			toolName: 'echo',
+			input: {},
+		})
+		expect(resultOf(next)).toMatchObject({ account: '2' })
+		expect(observed).toEqual(['echo:token-a', 'echo:token-b', 'echo:token-b'])
+	})
+
+	it('does not fail over a tool error: the request ran', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		const observed: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) =>
+				fakeConnection(async () => {
+					observed.push(options?.token ?? '')
+					throw new Error('insufficient credits')
+				}),
+		})
+		const caller = createInMemoryRuntimeCaller('spent')
+		await pool.call(new RuntimeCall(caller), {
+			serverName: 'fixture',
+			toolName: 'generate',
+			input: {},
+		})
+		expect(observed).toEqual(['token-a'])
+		expect(caller.frames).toEqual([
+			{
+				requestId: 'spent',
+				kind: 'error',
+				error: {
+					code: 'operation-failed',
+					message: '[account 1] insufficient credits',
+				},
+			},
+		])
+		expect(pool.accountHealth('fixture', '1')).toBeUndefined()
+	})
+
+	it('skips an under-scoped Account for one Call without marking it', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) =>
+				fakeConnection(async () => {
+					if (options?.token === 'token-a')
+						throw new AuthorizationChallengeError({
+							status: 403,
+							scope: 'admin',
+						})
+					return 'ok'
+				}),
+		})
+		const caller = createInMemoryRuntimeCaller('scoped')
+		await pool.call(new RuntimeCall(caller), {
+			serverName: 'fixture',
+			toolName: 'admin',
+			input: {},
+		})
+		expect(resultOf(caller)).toMatchObject({ account: '2' })
+		expect(pool.accountHealth('fixture', '1')).toBeUndefined()
+	})
+
+	it('reports every Account when none can take the Call', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async () =>
+				fakeConnection(async () => {
+					throw new AuthorizationChallengeError({ status: 401 })
+				}),
+		})
+		const caller = createInMemoryRuntimeCaller('none')
+		const call = new RuntimeCall(caller)
+		await pool
+			.call(call, { serverName: 'fixture', toolName: 'x', input: {} })
+			.catch((error) => call.fail({ code: error.code, message: error.message }))
+		const frame = caller.frames[0]
+		expect(frame).toMatchObject({
+			kind: 'error',
+			error: { code: 'reauth-required' },
+		})
+		const message = frame?.kind === 'error' ? frame.error.message : ''
+		expect(message).toContain('No account of fixture could take the call')
+		expect(message).toContain('1: ')
+		expect(message).toContain('2: ')
+	})
+
+	it('never replays a Call whose tool ran, even if the schema refresh is rejected', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		const ran: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) => {
+				const token = options?.token ?? ''
+				const connection = fakeConnection(async () => {
+					ran.push(token)
+					options?.onNotification?.({
+						method: 'notifications/tools/list_changed',
+					} as never)
+					return 'created'
+				})
+				;(connection.client as { listTools?: unknown }).listTools =
+					async () => {
+						throw new AuthorizationChallengeError({ status: 403 })
+					}
+				return connection
+			},
+		})
+		const caller = createInMemoryRuntimeCaller('once')
+		await pool.call(new RuntimeCall(caller), {
+			serverName: 'fixture',
+			toolName: 'create',
+			input: {},
+		})
+		expect(ran).toEqual(['token-a'])
+		expect(resultOf(caller)).toMatchObject({ result: 'created', account: '1' })
+	})
+
+	it('walks the cursor over usable Accounts only', async () => {
+		const stores = await createStores({
+			url: 'http://127.0.0.1:1/mcp',
+			auth: {
+				kind: 'bearer',
+				strategy: 'round-robin',
+				confidence: 'configured',
+				credentials: ['a', 'b', 'c'].map((value) => ({
+					kind: 'literal',
+					value: `token-${value}`,
+				})),
+			},
+		})
+		const observed: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) =>
+				fakeConnection(async () => {
+					const token = options?.token ?? ''
+					if (token === 'token-a')
+						throw new AuthorizationChallengeError({ status: 401 })
+					observed.push(token)
+					return 'ok'
+				}),
+		})
+		for (const id of ['1', '2', '3', '4'])
+			await pool.call(new RuntimeCall(createInMemoryRuntimeCaller(id)), {
+				serverName: 'fixture',
+				toolName: 'echo',
+				input: {},
+			})
+		// Account 1 fails over to 2 once, then sits out: 3, 2, 3 — never 2, 2.
+		expect(observed).toEqual(['token-b', 'token-c', 'token-b', 'token-c'])
+	})
+
+	it('uses the pinned Account, and an explicit Account for one Call', async () => {
+		const stores = await createStores(twoBearerAccounts())
+		await stores.updateState((state) => {
+			const server = state.registry.servers.fixture
+			if (server?.transport !== 'stdio' && server?.auth.kind === 'bearer')
+				server.auth.selection = { strategy: 'pinned', account: '2' }
+		})
+		const observed: string[] = []
+		const pool = new RuntimeSessionPool(stores, {
+			connect: async (_server, options) =>
+				fakeConnection(async () => {
+					observed.push(options?.token ?? '')
+					return 'ok'
+				}),
+		})
+		for (const id of ['a', 'b'])
+			await pool.call(new RuntimeCall(createInMemoryRuntimeCaller(id)), {
+				serverName: 'fixture',
+				toolName: 'echo',
+				input: {},
+			})
+		const override = createInMemoryRuntimeCaller('override')
+		await pool.call(new RuntimeCall(override), {
+			serverName: 'fixture',
+			toolName: 'echo',
+			input: {},
+			account: '1',
+		})
+		expect(observed).toEqual(['token-b', 'token-b', 'token-a'])
+		expect(resultOf(override)).toMatchObject({ account: '1' })
+		await expect(
+			pool.call(new RuntimeCall(createInMemoryRuntimeCaller('bad')), {
+				serverName: 'fixture',
+				toolName: 'echo',
+				input: {},
+				account: 'nope',
+			}),
+		).rejects.toThrow('Unknown account "nope" for fixture. Accounts: 1, 2.')
 	})
 
 	it('owns the timeout cause instead of inferring it from the SDK error', async () => {
@@ -702,6 +903,28 @@ function rpcResponse(id: unknown, result: unknown): Response {
 
 function toolResult(text: string): Record<string, unknown> {
 	return { content: [{ type: 'text', text }] }
+}
+
+function twoBearerAccounts(): Record<string, unknown> {
+	return {
+		url: 'http://127.0.0.1:1/mcp',
+		auth: {
+			kind: 'bearer',
+			strategy: 'round-robin',
+			confidence: 'configured',
+			credentials: [
+				{ kind: 'literal', value: 'token-a' },
+				{ kind: 'literal', value: 'token-b' },
+			],
+		},
+	}
+}
+
+function resultOf(caller: { frames: unknown[] }): unknown {
+	const frame = caller.frames.find(
+		(item) => (item as { kind?: string }).kind === 'result',
+	) as { result?: unknown } | undefined
+	return frame?.result
 }
 
 function fakeConnection(

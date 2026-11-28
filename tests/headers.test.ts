@@ -15,14 +15,29 @@ describe('headers', () => {
 			]),
 		).toEqual({
 			kind: 'bearer',
-			credentials: [
-				{ kind: 'env', name: 'FIRST_TOKEN' },
-				{ kind: 'env', name: 'SECOND_TOKEN' },
-				{ kind: 'literal', value: 'sk_literal' },
+			accounts: [
+				{ name: '1', credential: { kind: 'env', name: 'FIRST_TOKEN' } },
+				{ name: '2', credential: { kind: 'env', name: 'SECOND_TOKEN' } },
+				{ name: '3', credential: { kind: 'literal', value: 'sk_literal' } },
 			],
-			strategy: 'round-robin',
-			confidence: 'configured',
+			selection: { strategy: 'round-robin' },
 		})
+	})
+
+	it('names bearer Accounts and pins the first', () => {
+		expect(authFromBearerValues('env:ONLY', 'work')).toMatchObject({
+			accounts: [{ name: 'work' }],
+			selection: { strategy: 'pinned', account: 'work' },
+		})
+		expect(
+			authFromBearerValues({ work: 'env:A', Personal: 'env:B' }),
+		).toMatchObject({
+			accounts: [{ name: 'work' }, { name: 'personal' }],
+			selection: { strategy: 'pinned', account: 'work' },
+		})
+		expect(() => authFromBearerValues({ constructor: 'x' })).toThrow(
+			'Invalid account name',
+		)
 	})
 
 	it('fails fast when a bearer env reference is missing', async () => {

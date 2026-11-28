@@ -123,16 +123,16 @@ describe('OAuth discovered from a call-time challenge', () => {
 		expect(progress(again)).toEqual([])
 		const state = await stores.readState()
 		expect(state.registry.servers.wb).toMatchObject({ auth: { kind: 'oauth' } })
-		expect(state.credentials.oauth.wb?.tokens?.value.access_token).toBe(
-			'granted-token',
-		)
+		expect(
+			state.credentials.oauth.wb?.accounts.default?.tokens?.value.access_token,
+		).toBe('granted-token')
 		await runtime.handle(
 			{ requestId: 'stop', op: 'stop' },
 			createInMemoryRuntimeCaller('stop'),
 		)
 	})
 
-	it('signs in during @add, then @login replaces the working grant', async () => {
+	it('signs in during @server.add, @account.login replaces the grant, @account.add adds one', async () => {
 		const fixture = serveMixedAuthServer({ protectAll: true })
 		const root = await fs.mkdtemp(path.join(tmpdir(), 'mcpx-signin-'))
 		roots.push(root)
@@ -159,7 +159,7 @@ describe('OAuth discovered from a call-time challenge', () => {
 			add,
 		)
 		expect(add.frames.find((frame) => frame.kind === 'result')).toMatchObject({
-			result: { status: 'ready', auth: { kind: 'oauth' }, tools: 2 },
+			result: { status: 'ready', auth: 'oauth', tools: 2 },
 		})
 		expect(browserUrls).toHaveLength(1)
 		expect(new URL(browserUrls[0]!).searchParams.get('prompt')).toBe(null)
@@ -173,21 +173,56 @@ describe('OAuth discovered from a call-time challenge', () => {
 		expect(browserUrls).toHaveLength(1)
 		const login = createInMemoryRuntimeCaller('login')
 		await runtime.handle(
-			{
-				requestId: 'login',
-				op: 'syncSchemas',
-				serverNames: ['wb'],
-				signIn: true,
-			},
+			{ requestId: 'login', op: 'loginAccount', serverName: 'wb' },
 			login,
 		)
 		expect(login.frames.find((frame) => frame.kind === 'result')).toMatchObject(
 			{
-				result: { status: 'completed', synced: ['wb'], failed: [] },
+				result: {
+					server: 'wb',
+					account: 'default',
+					status: 'signed-in',
+					selection: 'pinned (default)',
+				},
 			},
 		)
 		expect(browserUrls).toHaveLength(2)
 		expect(new URL(browserUrls[1]!).searchParams.get('prompt')).toBe('login')
+
+		// A second Account signs in on its own, declared with its first tokens.
+		const second = createInMemoryRuntimeCaller('second')
+		await runtime.handle(
+			{
+				requestId: 'second',
+				op: 'addAccount',
+				serverName: 'wb',
+				account: 'b',
+			},
+			second,
+		)
+		expect(
+			second.frames.find((frame) => frame.kind === 'result'),
+		).toMatchObject({
+			result: { accounts: { default: 'ready', b: 'ready' } },
+		})
+		expect(browserUrls).toHaveLength(3)
+		expect(new URL(browserUrls[2]!).searchParams.get('prompt')).toBe('login')
+		const state = await stores.readState()
+		expect(state.registry.servers.wb).toMatchObject({
+			auth: {
+				kind: 'oauth',
+				accounts: ['default', 'b'],
+				selection: { strategy: 'pinned', account: 'default' },
+			},
+		})
+		expect(Object.keys(state.credentials.oauth.wb?.accounts ?? {})).toEqual([
+			'default',
+			'b',
+		])
+		// Each Account registered its own dynamic client.
+		expect(state.credentials.oauth.wb?.accounts.b?.client?.registration).toBe(
+			'dynamic',
+		)
 		await runtime.handle(
 			{ requestId: 'stop', op: 'stop' },
 			createInMemoryRuntimeCaller('stop'),

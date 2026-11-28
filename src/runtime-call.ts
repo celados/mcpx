@@ -21,6 +21,17 @@ export class RuntimeOperationError extends Error {
 	}
 }
 
+/**
+ * A refresh-only authorization that failed for a reason the next attempt may
+ * not meet (network, token endpoint 5xx): not evidence the grant is gone.
+ */
+export class AuthorizationUnavailable extends RuntimeOperationError {
+	constructor(message: string) {
+		super('operation-failed', message)
+		this.name = 'AuthorizationUnavailable'
+	}
+}
+
 type Executor = (signal: AbortSignal) => Promise<unknown>
 type QueueEntry = {
 	call: RuntimeCall
@@ -137,6 +148,13 @@ export class RuntimeCall {
 		void this.#caller
 			.send({ requestId: this.id, kind: 'event', event })
 			.catch(() => {})
+	}
+
+	/** Ends a Call whose work ran elsewhere, such as a rotated attempt. */
+	async complete(result: unknown): Promise<void> {
+		await this.#finish({
+			frame: { requestId: this.id, kind: 'result', result },
+		})
 	}
 
 	async fail(error: RuntimeError): Promise<void> {

@@ -26,8 +26,8 @@ describe('notification fixture dogfood', () => {
 
 	it('covers notification rendering, schema write-back, and daemon status through the CLI', async () => {
 		const added = await runMcpx([
-			'@add',
-			'--name',
+			'@server.add',
+			'--server',
 			'notification-fixture',
 			'--transport',
 			'stdio',
@@ -38,7 +38,7 @@ describe('notification fixture dogfood', () => {
 			...rawContext,
 		])
 		expect(JSON.parse(added.stdout)).toMatchObject({
-			name: 'notification-fixture',
+			server: 'notification-fixture',
 			transport: 'stdio',
 			status: 'ready',
 			tools: 5,
@@ -199,15 +199,15 @@ describe('notification fixture dogfood', () => {
 		const removed = JSON.parse(
 			(
 				await runMcpx([
-					'@remove',
-					'--name',
+					'@server.remove',
+					'--server',
 					'notification-fixture',
 					...rawContext,
 				])
 			).stdout,
 		)
 		expect(removed).toEqual({
-			name: 'notification-fixture',
+			server: 'notification-fixture',
 			removed: true,
 			tokenRemoved: false,
 		})

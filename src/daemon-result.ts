@@ -5,12 +5,15 @@ export type DaemonOutputEnvelope = {
 	result: unknown
 	notifications: McpNotification[]
 	toolsChanged?: boolean
+	/** The Account that ran the Call, on servers with more than one. */
+	account?: string
 }
 
 export function daemonOutputEnvelope(value: {
 	result: unknown
 	notifications: McpNotification[]
 	toolsChanged?: boolean
+	account?: string | undefined
 }): DaemonOutputEnvelope {
 	const envelope: DaemonOutputEnvelope = {
 		__mcpxDaemonResponse: true,
@@ -18,6 +21,7 @@ export function daemonOutputEnvelope(value: {
 		notifications: value.notifications,
 	}
 	if (value.toolsChanged) envelope.toolsChanged = true
+	if (value.account) envelope.account = value.account
 	return envelope
 }
 

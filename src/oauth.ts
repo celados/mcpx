@@ -12,6 +12,7 @@ import {
 	auth,
 	computeScopeUnion,
 	isStrictScopeSuperset,
+	OAuthError,
 } from '@modelcontextprotocol/client'
 import { randomBytes } from 'node:crypto'
 
@@ -64,6 +65,10 @@ export type AuthorizeOAuthOptions = {
 	 * refresh grant and ask the authorization server to prompt for login again.
 	 */
 	signIn?: boolean
+	/** `false`: refresh silently or fail; never reach the browser. */
+	interactive?: boolean
+	/** The scope a first sign-in asks for, e.g. what sibling Accounts hold. */
+	defaultScope?: string
 	signal: AbortSignal
 	requestManualClient: (
 		request: ManualOAuthClientRequest,
@@ -111,7 +116,8 @@ export async function authorizeOAuth(
 	const scope =
 		challenge?.status === 403
 			? computeScopeUnion(grantedScope, challenge.scope)
-			: (challenge?.scope ?? (signIn ? grantedScope : undefined))
+			: (challenge?.scope ??
+				(signIn ? (grantedScope ?? options.defaultScope) : undefined))
 	const widensScope =
 		challenge?.status === 403 && isStrictScopeSuperset(scope, grantedScope)
 	const base = {
@@ -139,6 +145,10 @@ export async function authorizeOAuth(
 			if ((await auth(provider, base)) === 'AUTHORIZED') return
 		} catch (error) {
 			if (signal.aborted) throw signal.reason ?? error
+			// Refresh-only callers must tell a refused grant (sign in again) from a
+			// token endpoint that is merely unavailable (try again later).
+			if (options.interactive === false)
+				throw refusedGrant(error) ? new InteractionRequired() : error
 			// A revoked grant is repaired by a fresh authorization, not by asking the
 			// user to remove and re-add the server.
 			options.report({
@@ -150,6 +160,8 @@ export async function authorizeOAuth(
 			})
 		}
 	}
+
+	if (options.interactive === false) throw new InteractionRequired()
 
 	const state = randomBytes(24).toString('base64url')
 	const callback = await OAuthCallback.start(state, signal)
@@ -177,7 +189,17 @@ export async function authorizeOAuth(
 	}
 }
 
-class InteractionRequired extends Error {
+const TRANSIENT_OAUTH_CODES = new Set([
+	'server_error',
+	'temporarily_unavailable',
+])
+
+function refusedGrant(error: unknown): boolean {
+	if (error instanceof InteractionRequired) return true
+	return error instanceof OAuthError && !TRANSIENT_OAUTH_CODES.has(error.code)
+}
+
+export class InteractionRequired extends Error {
 	constructor() {
 		super('OAuth authorization requires the browser.')
 		this.name = 'InteractionRequired'

@@ -9,12 +9,9 @@ export type SkillServerDeclaration = {
 	args?: string[]
 	auth?: {
 		kind: string
-		credentials?: Array<{
-			kind: string
-			name?: string
-			value?: string
-			key?: string
-		}>
+		accounts?: string[]
+		sources?: Record<string, { kind: string; name?: string }>
+		selection?: { strategy: string; account?: string }
 	}
 }
 
@@ -117,7 +114,7 @@ mcpx <server>.<tool> @payload.yaml
 - Default output is agent-optimized YAML (media saved as \`file saved <path>\`). Pass \`--context "{ output: 'raw' }"\` only when exact server output matters.
 - Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @skill references/notifications.md\`.
 
-Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry management (\`@add\`, \`@remove\`, \`@login\`) or \`mcpxd\` troubleshooting, run \`mcpx @skill\`.
+Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry and account management (\`@server.*\`, \`@account.*\`) or \`mcpxd\` troubleshooting, run \`mcpx @skill\`.
 ${troubleshooting}`
 }
 
@@ -169,22 +166,34 @@ export function buildAddCommand(
 	if (declaration.transport === 'stdio') {
 		if (!declaration.command) return undefined
 		const input: Record<string, unknown> = {
-			name,
+			server: name,
 			transport: 'stdio',
 			command: declaration.command,
 		}
 		if (declaration.args?.length) input.args = declaration.args
-		return `mcpx @add ${shellQuote(JSON.stringify(input))}`
+		return `mcpx @server.add ${shellQuote(JSON.stringify(input))}`
 	}
 
 	if (!declaration.url) return undefined
-	const input: Record<string, unknown> = { name, url: declaration.url }
+	const input: Record<string, unknown> = { server: name, url: declaration.url }
 	// Only env:NAME is safe to commit. Literal/stored bearer values stay in the
 	// credential store and are surfaced as a "ask the user" note instead.
-	const bearer = bearerEnvNames(declaration).map((envName) => `env:${envName}`)
-	if (bearer.length === 1) input.bearer = bearer[0]
-	if (bearer.length > 1) input.bearer = bearer
-	return `mcpx @add ${shellQuote(JSON.stringify(input))}`
+	const bearer = bearerEnvAccounts(declaration)
+	if (bearer.length === 1) {
+		input.bearer = `env:${bearer[0]![1]}`
+		if (bearer[0]![0] !== 'default') input.account = bearer[0]![0]
+	} else if (bearer.length > 1) {
+		input.bearer = Object.fromEntries(
+			bearer.map(([account, env]) => [account, `env:${env}`]),
+		)
+	}
+	const commands = [`mcpx @server.add ${shellQuote(JSON.stringify(input))}`]
+	const strategy = declaration.auth?.selection?.strategy
+	if (bearer.length > 1 && strategy && strategy !== 'pinned')
+		commands.push(
+			`mcpx @account.select ${shellQuote(JSON.stringify({ server: name, strategy }))}`,
+		)
+	return commands.join('\n')
 }
 
 export function buildServersReferenceMarkdown(
@@ -196,7 +205,7 @@ export function buildServersReferenceMarkdown(
 	)
 
 	// Collaborators only see server names in SKILL.md. The declared (secret-free)
-	// @add recipe has to travel with the skill or they cannot reconstruct setup.
+	// @server.add recipe has to travel with the skill or they cannot reconstruct setup.
 	return `# Project MCP servers
 
 Read this when a listed server is missing from \`mcpx\`, an unknown-server
@@ -204,8 +213,8 @@ error appears, or a call returns \`reauth-required\` /
 \`Credentials for <server> must be refreshed\`.
 
 Project-approved servers live in the user's global mcpx registry, not in this
-repository. Reconstruct a missing server with \`mcpx @add\` using the recipe
-below.
+repository. Reconstruct a missing server with \`mcpx @server.add\` using the
+recipe below.
 
 ## Diagnose
 
@@ -219,7 +228,7 @@ compare the \`## <server>.*\` groups against the project-approved servers in
 
 ## Register missing servers
 
-Run only the \`@add\` command for a server that is absent.
+Run only the \`@server.add\` command for a server that is absent.
 
 ${sections.join('\n')}
 ## Authenticate
@@ -229,12 +238,15 @@ When browser authorization is needed — including the first call to a protected
 tool on a server that lists its tools anonymously — the call prints the authorization URL to
 stderr and waits up to 5 minutes; share that URL with the user and let the call
 finish. If a call still returns \`reauth-required\` (for example, a provider
-that needs a manual OAuth client and no terminal is available), or the user
-wants a different account, run:
+that needs a manual OAuth client and no terminal is available), run:
 
 \`\`\`bash
-mcpx @login "{ name: '<server>' }"
+mcpx @account.login "{ server: '<server>' }"
 \`\`\`
+
+A server may hold several accounts (\`mcpx @account.list "{ server: '<server>' }"\`).
+To run one call as a specific account, add \`--context "{ account: '<account>' }"\`;
+change the server's default only when the user asks (\`@account.select\`).
 
 If the current session is not a TTY, ask the user to run it in their terminal.
 
@@ -316,7 +328,7 @@ function renderServerSection(
 		? ['```bash', command, '```', ...notes.map((note) => `\n${note}`)].join(
 				'\n',
 			)
-		: 'No stored `@add` recipe. Ask the user for the MCP URL or stdio command, then register it with `mcpx @add`.'
+		: 'No stored `@server.add` recipe. Ask the user for the MCP URL or stdio command, then register it with `mcpx @server.add`.'
 
 	return `### ${name}
 
@@ -342,26 +354,33 @@ function serverNotes(declaration: SkillServerDeclaration): string[] {
 	}
 	if (hasSecretBearer(declaration)) {
 		notes.push(
-			"This server requires a bearer token that was not stored as an environment reference. Ask the user for the token and set `bearer: 'env:NAME'` or a literal bearer value in the `@add` input.",
+			"This server requires a bearer token that was not stored as an environment reference. Ask the user for the token and set `bearer: 'env:NAME'` or a literal bearer value in the `@server.add` input.",
 		)
 	}
 	return notes
 }
 
-function bearerEnvNames(declaration: SkillServerDeclaration): string[] {
-	const names: string[] = []
-	for (const credential of declaration.auth?.credentials ?? []) {
-		if (credential.kind === 'env' && credential.name) {
-			names.push(credential.name)
-		}
+/** `[account, ENV_NAME]` for every bearer Account read from the environment. */
+function bearerEnvAccounts(
+	declaration: SkillServerDeclaration,
+): Array<[string, string]> {
+	const sources = declaration.auth?.sources ?? {}
+	const result: Array<[string, string]> = []
+	for (const account of declaration.auth?.accounts ?? []) {
+		const source = sources[account]
+		if (source?.kind === 'env' && source.name)
+			result.push([account, source.name])
 	}
-	return names
+	return result
+}
+
+function bearerEnvNames(declaration: SkillServerDeclaration): string[] {
+	return bearerEnvAccounts(declaration).map(([, name]) => name)
 }
 
 function hasSecretBearer(declaration: SkillServerDeclaration): boolean {
-	return (declaration.auth?.credentials ?? []).some(
-		(credential) =>
-			credential.kind === 'literal' || credential.kind === 'stored',
+	return Object.values(declaration.auth?.sources ?? {}).some(
+		(source) => source.kind === 'stored',
 	)
 }
 

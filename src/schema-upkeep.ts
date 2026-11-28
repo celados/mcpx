@@ -42,7 +42,11 @@ export class SchemaUpkeep {
 	readonly signal = (signal: SchemaSignal): void => {
 		const hint = this.#relistIfOlderThan(
 			signal.serverName,
-			signal.reason === 'connected' ? CONNECTED_FRESH_MS : REJECTED_FRESH_MS,
+			signal.reason === 'connected'
+				? CONNECTED_FRESH_MS
+				: signal.reason === 'rejected'
+					? REJECTED_FRESH_MS
+					: 0,
 		)
 			.catch(() => {})
 			.finally(() => {

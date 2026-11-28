@@ -4,15 +4,15 @@ import path from 'node:path'
 
 import type { OAuthGrant } from './oauth'
 import type {
+	AccountSelection,
 	HttpServerConfig,
-	RegistryConfig,
 	ServerConfig,
 	ServerRefreshStatus,
 	StdioServerConfig,
 	ToolDefinition,
 } from './types'
 
-import { assignCommandNames } from './names'
+import { DEFAULT_ACCOUNT, assignCommandNames } from './names'
 
 const STATE_DIR = 'state-v2'
 const REGISTRY_FILE = 'registry.json'
@@ -24,20 +24,24 @@ const LEGACY_CREDENTIALS_FILE = 'tokens.json'
 const LEGACY_REGISTRY_BACKUP = 'servers.v1.backup.json'
 const LEGACY_CREDENTIALS_BACKUP = 'tokens.v1.backup.json'
 
-type DeclaredBearerCredential =
-	| { kind: 'env'; name: string }
-	| { kind: 'stored'; key: string }
+export type BearerSource = { kind: 'env'; name: string } | { kind: 'stored' }
 
-type DeclaredAuth =
-	| Exclude<HttpServerConfig['auth'], { kind: 'bearer' }>
+/**
+ * Only credentialed HTTP servers hold Accounts (ADR 0012). An `oauth` server
+ * with no Accounts has not signed in yet; its pin names the Account the first
+ * sign-in creates.
+ */
+export type DeclaredAuth =
+	| { kind: 'none' }
+	| { kind: 'oauth'; accounts: string[]; selection: AccountSelection }
 	| {
 			kind: 'bearer'
-			credentials: DeclaredBearerCredential[]
-			strategy: 'round-robin'
-			confidence: 'configured'
+			accounts: string[]
+			sources: Record<string, BearerSource>
+			selection: AccountSelection
 	  }
 
-type DeclaredHttpServer = Omit<
+export type DeclaredHttpServer = Omit<
 	HttpServerConfig,
 	| 'headers'
 	| 'tools'
@@ -55,18 +59,23 @@ type DeclaredStdioServer = Omit<
 export type DeclaredServer = DeclaredHttpServer | DeclaredStdioServer
 
 export type DeclaredRegistry = {
-	version: 2
+	version: 3
 	servers: Record<string, DeclaredServer>
 }
 
+/** One OAuth server's credentials: a grant per Account. */
+export type OAuthServerCredentials = {
+	/** A manual client (fixed redirect URI) that every Account reuses. */
+	client?: NonNullable<OAuthGrant['client']>
+	accounts: Record<string, OAuthGrant>
+}
+
 export type CredentialState = {
-	version: 3
-	/**
-	 * OAuth grants keyed by server name, the Credential Identity of an OAuth
-	 * server.
-	 */
-	oauth: Record<string, OAuthGrant>
-	bearer: Record<string, string>
+	version: 4
+	/** Keyed by server, then Account: the Credential Identity (ADR 0012). */
+	oauth: Record<string, OAuthServerCredentials>
+	/** Stored bearer values, keyed by server, then Account. */
+	bearer: Record<string, Record<string, string>>
 	headers: Record<string, Record<string, string>>
 	stdioEnv: Record<string, Record<string, string>>
 }
@@ -109,10 +118,14 @@ export type RuntimeStores = {
 		update: (state: RuntimeState) => T | Promise<T>,
 	) => Promise<T>
 	readSnapshot: () => Promise<RuntimeRegistrySnapshot>
-	upsertServer: (name: string, server: ServerConfig) => Promise<void>
+	upsertServer: (
+		name: string,
+		server: ServerConfig,
+		options?: { account?: string },
+	) => Promise<void>
 	removeServers: (
 		names: string[],
-	) => Promise<Array<{ name: string; tokenRemoved: boolean }>>
+	) => Promise<Array<{ server: string; tokenRemoved: boolean }>>
 }
 
 type LegacyOAuthToken = {
@@ -131,8 +144,41 @@ type LegacyCredentials = {
 	oauthClientSecrets?: Record<string, string>
 }
 
+/** A pre-registry-v2 `servers.json` declaration; secrets inline. */
+type LegacyServer = Record<string, unknown> & {
+	transport?: 'http' | 'stdio'
+	headers?: Record<string, string>
+	env?: Record<string, string>
+	tools?: ToolDefinition[]
+	description?: string
+	discoveredAt?: string
+	refreshStatus?: ServerRefreshStatus
+	auth?: {
+		kind: string
+		credentials?: Array<
+			{ kind: 'env'; name: string } | { kind: 'literal'; value: string }
+		>
+	}
+}
+
+type LegacyRegistry = { version: 1; servers: Record<string, LegacyServer> }
+
+/** Registry v2: one credential per server, bearer values under flat keys. */
+type RegistryV2 = {
+	version: 2
+	servers: Record<string, Record<string, unknown>>
+}
+
+type CredentialStateV3 = {
+	version: 3
+	oauth: Record<string, OAuthGrant>
+	bearer: Record<string, string>
+	headers: Record<string, Record<string, string>>
+	stdioEnv?: Record<string, Record<string, string>>
+}
+
 /** The pre-SDK credential generation: tokens keyed by `server:issuer`. */
-type CredentialStateV2 = Omit<CredentialState, 'version' | 'oauth'> & {
+type CredentialStateV2 = Omit<CredentialStateV3, 'version' | 'oauth'> & {
 	version: 2
 	oauth: Record<string, LegacyOAuthToken>
 	oauthClientSecrets: Record<string, string>
@@ -147,7 +193,7 @@ export async function openRuntimeStores(root: string): Promise<RuntimeStores> {
 	if (!(await exists(stateDir))) await migrateLegacyState(root, stateDir)
 	await recoverTransaction(stateDir)
 	const paths = statePaths(stateDir)
-	await upgradeCredentials(paths)
+	await upgradeState(paths)
 	await archiveLegacyFiles(root)
 
 	let tail = Promise.resolve()
@@ -210,34 +256,20 @@ export async function openRuntimeStores(root: string): Promise<RuntimeStores> {
 				}
 				return { version: 2, servers }
 			}),
-		upsertServer: (name, server) =>
+		upsertServer: (name, server, options = {}) =>
 			updateState((state) => {
 				const {
 					registry: declared,
 					credentials: secrets,
 					schemas: cache,
 				} = state
-				const split = splitLegacyState(
-					{ version: 1, servers: { [name]: server } },
-					{ version: 1, oauth: {} },
-				)
-				declared.servers[name] = split.registry.servers[name]!
-				// A re-added server starts a new grant, like a new declaration.
-				delete secrets.oauth[name]
-				delete secrets.headers[name]
-				delete secrets.stdioEnv[name]
-				for (const key of Object.keys(secrets.bearer)) {
-					if (key.startsWith(`${name}:bearer:`)) delete secrets.bearer[key]
-				}
-				Object.assign(secrets.bearer, split.credentials.bearer)
-				Object.assign(secrets.headers, split.credentials.headers)
-				Object.assign(secrets.stdioEnv, split.credentials.stdioEnv)
-				if (split.schemas.servers[name]) {
-					cache.servers[name] = split.schemas.servers[name]
-				} else {
-					delete cache.servers[name]
-				}
-				sweepUnreferencedOAuth(state)
+				// A re-added server starts new credentials, like a new declaration.
+				forgetCredentials(secrets, name)
+				declared.servers[name] = declareServer(name, server, secrets, options)
+				const schema = observedState(server)
+				if (schema) cache.servers[name] = schema
+				else delete cache.servers[name]
+				sweepUnreferencedCredentials(state)
 			}),
 		removeServers: (names) =>
 			updateState((state) => {
@@ -246,24 +278,93 @@ export async function openRuntimeStores(root: string): Promise<RuntimeStores> {
 					credentials: secrets,
 					schemas: cache,
 				} = state
-				const removed: Array<{ name: string; tokenRemoved: boolean }> = []
+				const removed: Array<{ server: string; tokenRemoved: boolean }> = []
 				for (const name of names) {
-					const server = declared.servers[name]
-					if (!server) continue
-					const tokenRemoved = secrets.oauth[name] !== undefined
+					if (!declared.servers[name]) continue
+					const tokenRemoved =
+						Object.keys(secrets.oauth[name]?.accounts ?? {}).length > 0
 					delete declared.servers[name]
 					delete cache.servers[name]
-					delete secrets.headers[name]
-					delete secrets.stdioEnv[name]
-					for (const key of Object.keys(secrets.bearer)) {
-						if (key.startsWith(`${name}:bearer:`)) delete secrets.bearer[key]
-					}
-					removed.push({ name, tokenRemoved })
+					forgetCredentials(secrets, name)
+					removed.push({ server: name, tokenRemoved })
 				}
-				sweepUnreferencedOAuth(state)
 				return removed
 			}),
 	}
+}
+
+function forgetCredentials(secrets: CredentialState, name: string): void {
+	delete secrets.oauth[name]
+	delete secrets.bearer[name]
+	delete secrets.headers[name]
+	delete secrets.stdioEnv[name]
+}
+
+/** Splits a discovered server into its declaration and its secrets. */
+function declareServer(
+	name: string,
+	server: ServerConfig,
+	secrets: CredentialState,
+	options: { account?: string },
+): DeclaredServer {
+	if (server.transport === 'stdio') {
+		const { env, tools, description, discoveredAt, refreshStatus, ...rest } =
+			server
+		if (env && Object.keys(env).length > 0) secrets.stdioEnv[name] = env
+		return rest
+	}
+	const {
+		headers,
+		tools,
+		description,
+		discoveredAt,
+		refreshStatus,
+		auth,
+		...rest
+	} = server
+	if (headers && Object.keys(headers).length > 0)
+		secrets.headers[name] = headers
+	if (auth.kind === 'none') return { ...rest, auth: { kind: 'none' } }
+	if (auth.kind === 'oauth')
+		return {
+			...rest,
+			auth: {
+				kind: 'oauth',
+				accounts: [],
+				selection: {
+					strategy: 'pinned',
+					account: options.account ?? DEFAULT_ACCOUNT,
+				},
+			},
+		}
+	const sources: Record<string, BearerSource> = {}
+	for (const { name: account, credential } of auth.accounts) {
+		if (credential.kind === 'env') {
+			sources[account] = credential
+		} else {
+			sources[account] = { kind: 'stored' }
+			;(secrets.bearer[name] ??= {})[account] = credential.value
+		}
+	}
+	return {
+		...rest,
+		auth: {
+			kind: 'bearer',
+			accounts: auth.accounts.map((account) => account.name),
+			sources,
+			selection: auth.selection,
+		},
+	}
+}
+
+function observedState(server: ServerConfig): ServerSchemaState | undefined {
+	const schema: ServerSchemaState = {}
+	if (server.discoveredAt) schema.discoveredAt = server.discoveredAt
+	if (server.description) schema.description = server.description
+	if (server.refreshStatus) schema.refreshStatus = server.refreshStatus
+	if (server.tools && server.tools.length > 0)
+		schema.tools = normalizeTools(server.tools)
+	return Object.keys(schema).length > 0 ? schema : undefined
 }
 
 async function cleanupUnpublishedMigrations(root: string): Promise<void> {
@@ -286,11 +387,15 @@ async function cleanupUnpublishedMigrations(root: string): Promise<void> {
 	)
 }
 
+/**
+ * Publishes the v1 `servers.json` / `tokens.json` pair as the oldest state-v2
+ * generation (registry v2, credentials v2); `upgradeState` takes it from there.
+ */
 async function migrateLegacyState(
 	root: string,
 	stateDir: string,
 ): Promise<void> {
-	const registry = (await readOptionalJson<RegistryConfig>(
+	const registry = (await readOptionalJson<LegacyRegistry>(
 		path.join(root, LEGACY_REGISTRY_FILE),
 	)) ?? { version: 1, servers: {} }
 	const credentials = (await readOptionalJson<LegacyCredentials>(
@@ -315,14 +420,14 @@ async function migrateLegacyState(
 }
 
 function splitLegacyState(
-	registry: RegistryConfig,
+	registry: LegacyRegistry,
 	legacyCredentials: LegacyCredentials,
 ): {
-	registry: DeclaredRegistry
+	registry: RegistryV2
 	credentials: CredentialStateV2
 	schemas: SchemaCache
 } {
-	const declarations: DeclaredRegistry = { version: 2, servers: {} }
+	const declarations: RegistryV2 = { version: 2, servers: {} }
 	const credentials: CredentialStateV2 = {
 		version: 2,
 		oauth: legacyCredentials.oauth,
@@ -334,80 +439,55 @@ function splitLegacyState(
 	const schemas: SchemaCache = { version: 1, servers: {} }
 
 	for (const [name, server] of Object.entries(registry.servers)) {
+		const {
+			headers,
+			env,
+			tools,
+			description,
+			discoveredAt,
+			refreshStatus,
+			...declared
+		} = server
 		if (server.transport === 'stdio') {
-			const {
-				env,
-				tools,
-				description,
-				discoveredAt,
-				refreshStatus,
-				...declared
-			} = server
 			declarations.servers[name] = declared
-			if (env && Object.keys(env).length > 0) credentials.stdioEnv[name] = env
-			recordSchema(name, schemas, {
-				tools,
-				description,
-				discoveredAt,
-				refreshStatus,
-			})
+			if (env && Object.keys(env).length > 0) credentials.stdioEnv![name] = env
 		} else {
-			const {
-				headers,
-				tools,
-				description,
-				discoveredAt,
-				refreshStatus,
-				...declared
-			} = server
 			declarations.servers[name] = {
 				...declared,
-				auth: migrateAuth(name, server, credentials),
+				auth: migrateLegacyBearer(name, server, credentials),
 			}
-			if (headers && Object.keys(headers).length > 0) {
+			if (headers && Object.keys(headers).length > 0)
 				credentials.headers[name] = headers
-			}
-			recordSchema(name, schemas, {
-				tools,
-				description,
-				discoveredAt,
-				refreshStatus,
-			})
 		}
+		const schema = observedState({
+			transport: 'stdio',
+			command: '',
+			tools,
+			description,
+			discoveredAt,
+			refreshStatus,
+		})
+		if (schema) schemas.servers[name] = schema
 	}
 
 	return { registry: declarations, credentials, schemas }
 }
 
-function migrateAuth(
+function migrateLegacyBearer(
 	name: string,
-	server: HttpServerConfig,
-	credentials: Pick<CredentialState, 'bearer'>,
-): DeclaredAuth {
-	if (server.auth.kind !== 'bearer') return server.auth
-
+	server: LegacyServer,
+	credentials: Pick<CredentialStateV2, 'bearer'>,
+): unknown {
+	if (server.auth?.kind !== 'bearer') return server.auth
 	return {
 		...server.auth,
-		credentials: server.auth.credentials.map((credential, index) => {
+		credentials: (server.auth.credentials ?? []).map((credential, index) => {
 			if (credential.kind === 'env') return credential
 			const key = `${name}:bearer:${index}`
 			credentials.bearer[key] = credential.value
 			return { kind: 'stored' as const, key }
 		}),
 	}
-}
-
-function recordSchema(
-	name: string,
-	cache: SchemaCache,
-	{ tools, description, discoveredAt, refreshStatus }: ServerSchemaState,
-): void {
-	const schema: ServerSchemaState = {}
-	if (discoveredAt) schema.discoveredAt = discoveredAt
-	if (description) schema.description = description
-	if (refreshStatus) schema.refreshStatus = refreshStatus
-	if (tools && tools.length > 0) schema.tools = normalizeTools(tools)
-	if (Object.keys(schema).length > 0) cache.servers[name] = schema
 }
 
 function normalizeTools(tools: ToolDefinition[]): ToolDefinition[] {
@@ -456,22 +536,21 @@ async function readRuntimeState(
 		readJson<CredentialState>(paths.credentials),
 		readJson<SchemaCache>(paths.schemas),
 	])
-	credentials.stdioEnv ??= {}
 	return { registry, credentials, schemas }
 }
 
 async function commitRuntimeState(
 	paths: RuntimeStatePaths,
-	state: RuntimeState,
+	state: unknown,
 	publish: StatePublisher = publishRuntimeState,
 ): Promise<void> {
 	// The journal makes a multi-file commit recoverable after any process crash.
 	await atomicWriteJson(paths.transaction, state)
 	try {
-		await publish(paths, state)
+		await publish(paths, state as RuntimeState)
 	} catch {
 		// Do not permit a mixed generation to feed the next transaction in this process.
-		await publish(paths, state)
+		await publish(paths, state as RuntimeState)
 	}
 	await fs.rm(paths.transaction)
 }
@@ -504,29 +583,81 @@ async function recoverTransaction(stateDir: string): Promise<void> {
 	await fs.rm(paths.transaction)
 }
 
-function sweepUnreferencedOAuth(state: RuntimeState): void {
-	for (const name of Object.keys(state.credentials.oauth)) {
-		const server = state.registry.servers[name]
-		// An unauthenticated server may be earning its first grant from a 401.
-		if (server && server.transport !== 'stdio' && server.auth.kind !== 'bearer')
+/**
+ * Drops credentials no declaration refers to: grants of undeclared Accounts,
+ * stored bearer values without a `stored` source, and OAuth credentials of
+ * servers that are not OAuth. A `none` server keeps nothing: its first grant
+ * declares it OAuth in the same commit.
+ */
+function sweepUnreferencedCredentials(state: RuntimeState): void {
+	const { registry, credentials } = state
+	for (const [name, entry] of Object.entries(credentials.oauth)) {
+		const server = registry.servers[name]
+		if (
+			!server ||
+			server.transport === 'stdio' ||
+			server.auth.kind !== 'oauth'
+		) {
+			delete credentials.oauth[name]
 			continue
-		delete state.credentials.oauth[name]
+		}
+		const declared = new Set(server.auth.accounts)
+		for (const account of Object.keys(entry.accounts))
+			if (!declared.has(account)) delete entry.accounts[account]
+	}
+	for (const [name, values] of Object.entries(credentials.bearer)) {
+		const server = registry.servers[name]
+		if (
+			!server ||
+			server.transport === 'stdio' ||
+			server.auth.kind !== 'bearer'
+		) {
+			delete credentials.bearer[name]
+			continue
+		}
+		const sources = server.auth.sources
+		for (const account of Object.keys(values))
+			if (
+				!Object.hasOwn(sources, account) ||
+				sources[account]?.kind !== 'stored'
+			)
+				delete values[account]
+	}
+}
+
+/** Brings a published state directory to the current generation in one commit. */
+async function upgradeState(paths: RuntimeStatePaths): Promise<void> {
+	const raw = (await readRuntimeState(paths)) as unknown as {
+		registry: {
+			version: number
+			servers: Record<string, Record<string, unknown>>
+		}
+		credentials: { version: number }
+		schemas: SchemaCache
+	}
+	if (raw.registry.version === 3 && raw.credentials.version === 4) return
+	let credentials = raw.credentials as
+		| CredentialStateV2
+		| CredentialStateV3
+		| CredentialState
+	if (credentials.version === 2)
+		credentials = upgradeOAuthTokens(raw.registry as RegistryV2, credentials)
+	if (credentials.version === 3) {
+		const upgraded = upgradeToAccounts(raw.registry as RegistryV2, credentials)
+		await commitRuntimeState(paths, { ...upgraded, schemas: raw.schemas })
 	}
 }
 
 /**
- * Moves pre-SDK OAuth tokens into per-server grants in the SDK's shapes. The
- * journaled commit makes the registry and credential rewrite one generation.
+ * Moves pre-SDK OAuth tokens into per-server grants in the SDK's shapes
+ * (credentials v2 → v3), normalizing legacy OAuth declarations in place.
  */
-async function upgradeCredentials(paths: RuntimeStatePaths): Promise<void> {
-	const state = await readRuntimeState(paths)
-	const legacy = state.credentials as unknown as
-		| CredentialStateV2
-		| CredentialState
-	if (legacy.version === 3) return
-
-	const oauth: CredentialState['oauth'] = {}
-	for (const [name, server] of Object.entries(state.registry.servers)) {
+function upgradeOAuthTokens(
+	registry: RegistryV2,
+	legacy: CredentialStateV2,
+): CredentialStateV3 {
+	const oauth: CredentialStateV3['oauth'] = {}
+	for (const [name, server] of Object.entries(registry.servers)) {
 		if (server.transport === 'stdio') continue
 		const auth = server.auth as { kind: string; tokenKey?: string }
 		if (auth.kind === 'oauth-token') {
@@ -540,14 +671,111 @@ async function upgradeCredentials(paths: RuntimeStatePaths): Promise<void> {
 			server.auth = { kind: 'none' }
 		}
 	}
-	state.credentials = {
+	return {
 		version: 3,
 		oauth,
 		bearer: legacy.bearer,
 		headers: legacy.headers,
 		stdioEnv: legacy.stdioEnv ?? {},
 	}
-	await commitRuntimeState(paths, state)
+}
+
+/**
+ * Gives every credentialed server its Accounts (registry v2 → v3, credentials
+ * v3 → v4, ADR 0012): an OAuth grant becomes Account `default`, pinned; one
+ * bearer value becomes `default`, pinned; several become `1..n`, round-robin.
+ */
+function upgradeToAccounts(
+	registry: RegistryV2,
+	legacy: CredentialStateV3,
+): { registry: DeclaredRegistry; credentials: CredentialState } {
+	const servers: DeclaredRegistry['servers'] = {}
+	const credentials: CredentialState = {
+		version: 4,
+		oauth: {},
+		bearer: {},
+		headers: legacy.headers,
+		stdioEnv: legacy.stdioEnv ?? {},
+	}
+	const pinned = (account: string): AccountSelection => ({
+		strategy: 'pinned',
+		account,
+	})
+	for (const [name, server] of Object.entries(registry.servers)) {
+		if (server.transport === 'stdio') {
+			servers[name] = server as DeclaredServer
+			continue
+		}
+		const auth = (server.auth ?? { kind: 'none' }) as {
+			kind: string
+			credentials?: Array<
+				{ kind: 'env'; name: string } | { kind: 'stored'; key: string }
+			>
+		}
+		const http = server as DeclaredHttpServer
+		const grant = Object.hasOwn(legacy.oauth, name)
+			? legacy.oauth[name]
+			: undefined
+		if (auth.kind === 'bearer') {
+			const values = auth.credentials ?? []
+			const names =
+				values.length === 1
+					? [DEFAULT_ACCOUNT]
+					: values.map((_value, index) => String(index + 1))
+			const sources: Record<string, BearerSource> = {}
+			values.forEach((value, index) => {
+				const account = names[index]!
+				if (value.kind === 'env') {
+					sources[account] = { kind: 'env', name: value.name }
+					return
+				}
+				const stored = legacy.bearer[value.key]
+				if (stored === undefined) return
+				sources[account] = { kind: 'stored' }
+				;(credentials.bearer[name] ??= {})[account] = stored
+			})
+			const accounts = names.filter((account) =>
+				Object.hasOwn(sources, account),
+			)
+			servers[name] = {
+				...http,
+				auth: {
+					kind: 'bearer',
+					accounts,
+					sources,
+					selection:
+						accounts.length > 1
+							? { strategy: 'round-robin' }
+							: pinned(accounts[0] ?? DEFAULT_ACCOUNT),
+				},
+			}
+		} else if (auth.kind === 'oauth' || grant) {
+			// A `none` server holding a grant was mid-promotion (ADR 0009).
+			servers[name] = {
+				...http,
+				auth: {
+					kind: 'oauth',
+					accounts: grant ? [DEFAULT_ACCOUNT] : [],
+					selection: pinned(DEFAULT_ACCOUNT),
+				},
+			}
+			if (grant) credentials.oauth[name] = splitGrant(grant, DEFAULT_ACCOUNT)
+		} else {
+			servers[name] = { ...http, auth: { kind: 'none' } }
+		}
+	}
+	return { registry: { version: 3, servers }, credentials }
+}
+
+/** A manual client belongs to the server; everything else to the Account. */
+function splitGrant(
+	grant: OAuthGrant,
+	account: string,
+): OAuthServerCredentials {
+	if (grant.client?.registration !== 'manual')
+		return { accounts: { [account]: grant } }
+	const { client, ...rest } = grant
+	return { client, accounts: { [account]: rest } }
 }
 
 function grantFromLegacyToken(

@@ -13,16 +13,15 @@ function fixtureService(): RegistryView {
 			slack: {
 				transport: 'stdio',
 				command: 'slack-mcp',
-				env: { SLACK_BOT_TOKEN: 'xoxb-secret' },
 				tools: [],
 			},
 			posthog: {
 				url: 'https://mcp.posthog.com/mcp',
 				auth: {
 					kind: 'bearer',
-					credentials: [{ kind: 'env', name: 'POSTHOG_TOKEN' }],
-					strategy: 'round-robin',
-					confidence: 'configured',
+					accounts: ['default'],
+					sources: { default: { kind: 'env', name: 'POSTHOG_TOKEN' } },
+					selection: { strategy: 'pinned', account: 'default' },
 				},
 				tools: [],
 			},
@@ -64,10 +63,10 @@ describe('mcpx skill command', () => {
 		)
 		expect(skill).toContain('## Troubleshooting')
 		expect(servers).toContain(
-			`mcpx @add '{"name":"posthog","url":"https://mcp.posthog.com/mcp","bearer":"env:POSTHOG_TOKEN"}'`,
+			`mcpx @server.add '{"server":"posthog","url":"https://mcp.posthog.com/mcp","bearer":"env:POSTHOG_TOKEN"}'`,
 		)
 		expect(servers).toContain(
-			`mcpx @add '{"name":"slack","transport":"stdio","command":"slack-mcp"}'`,
+			`mcpx @server.add '{"server":"slack","transport":"stdio","command":"slack-mcp"}'`,
 		)
 		expect(servers).not.toContain('xoxb-secret')
 	})

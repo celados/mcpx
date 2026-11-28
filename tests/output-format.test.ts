@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { parse as parseYaml } from 'yaml'
 
+import { daemonOutputEnvelope } from '../src/daemon-result'
 import { formatMcpContent, renderOutput } from '../src/output'
 
 describe('output format', () => {
@@ -194,6 +195,40 @@ describe('output format', () => {
 			uri: 'file:///tmp/report.md',
 			name: 'report',
 			mimeType: 'text/markdown',
+		})
+	})
+
+	it('shows the Account of a multi-account Call, except in raw output', async () => {
+		const envelope = (result: unknown) =>
+			daemonOutputEnvelope({ result, notifications: [], account: 'b' })
+		const json = { content: [{ type: 'text', text: '{"id":1}' }] }
+		const text = { content: [{ type: 'text', text: 'done' }] }
+
+		expect(
+			parseYaml(
+				(await renderOutput(envelope(json), { output: 'optimized' })) ?? '',
+			),
+		).toEqual({ id: 1, $account: 'b' })
+		await expect(
+			renderOutput(envelope(text), { output: 'optimized' }),
+		).resolves.toBe('done\n$account: b\n')
+		await expect(renderOutput(envelope(text), { output: 'raw' })).resolves.toBe(
+			'done\n',
+		)
+		await expect(
+			renderOutput(
+				envelope({
+					isError: true,
+					content: [{ type: 'text', text: '{"error":"insufficient credits"}' }],
+				}),
+				{ output: 'optimized' },
+			),
+		).rejects.toMatchObject({
+			envelope: {
+				code: 'MCP_TOOL_ERROR',
+				account: 'b',
+				detail: expect.stringContaining('[account b]'),
+			},
 		})
 	})
 })

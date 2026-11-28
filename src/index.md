@@ -20,13 +20,21 @@ The surface depends on the registry, so read only the slice you need. A selector
 - Put multi-line text in a quoted heredoc (`- <<'EOF'`) with `|` block scalars. Field values are literal: no field takes `-` or `@path`. Quote scalars YAML would retype (`'1.10'`, `'012'`, `'true'`). A file or stdin starting with `{` is read as JSON5.
 - Tool results may include `$notifications` (progress, server events). Ignore them unless the task depends on them; format and special cases: `mcpx @skill references/notifications.md`.
 
-## Registering servers — `'{@add,@login,@remove}'`
+## Registering servers — `'@server.*'`
 
-Only when the user asks. After `@add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ name: '<server>' }` to `@remove` non-interactively (omitting `name` prompts on TTY). `@login "{ name: '<server>' }"` needs a TTY; otherwise ask the user to run it.
+Only when the user asks. After `@server.add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ server: '<server>' }` to `@server.remove` non-interactively (omitting `server` prompts on TTY).
+
+## Accounts — `'@account.*'`
+
+A server can hold several named accounts (credentials); `mcpx @account.list "{ server: '<server>' }"` shows them, their health and the selection (`pinned (<account>)`, `round-robin`, `random`). On a multi-account server, results and errors carry `$account: <name>`.
+
+- To run one call as a specific account, add `--context "{ account: '<account>' }"` to the tool call. Prefer this for per-task choices: `@account.select` changes the user's global default and affects every other agent, so call it only when the user asks.
+- `@account.add`, `@account.login` (browser sign-in, needs a TTY; otherwise ask the user to run it), `@account.select` and `@account.remove` are user-owned like registration.
+- A rotated call that reports `No account of <server> could take the call` needs the user to sign one in again with `@account.login`.
 
 ## Project-local skills — `@skill-install`
 
-When the user wants a project to expose only an approved set of servers, `mcpx @skill-install "{ servers: 'posthog,sentry' }"` writes `.agents/skills/mcpx-servers/` (distinct from `mcpx`'s own skill; includes router plus install and server-recovery references). Always pass `servers` non-interactively (omitting it prompts on TTY). `{ show: 'sentry' }` prints a one-server skill to stdout without writing files. It does not replace `@add`.
+When the user wants a project to expose only an approved set of servers, `mcpx @skill-install "{ servers: 'posthog,sentry' }"` writes `.agents/skills/mcpx-servers/` (distinct from `mcpx`'s own skill; includes router plus install and server-recovery references). Always pass `servers` non-interactively (omitting it prompts on TTY). `{ show: 'sentry' }` prints a one-server skill to stdout without writing files. It does not replace `@server.add`.
 
 ## Daemon — `'@daemon.*'`
 

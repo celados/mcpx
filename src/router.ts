@@ -6,9 +6,11 @@ import {
 	multiselect,
 	note,
 	password,
+	select,
 	text,
 } from '@clack/prompts'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
+import { JSON5 } from 'bun'
 import * as v from 'valibot'
 
 import type {
@@ -18,13 +20,13 @@ import type {
 } from './runtime-protocol'
 import type { RuntimeRegistrySnapshot } from './runtime-stores'
 import type { RegistryView } from './skill-command'
-import type { RegistryConfig } from './types'
 
+import { accountsOf, selectionOf } from './accounts'
 import { notificationModeFromEnv } from './daemon-protocol'
 import { daemonOutputEnvelope } from './daemon-result'
 import { runDaemonServer } from './daemon-server'
 import { jsonSchemaToStandardSchema } from './json-schema-standard'
-import { assertServerName } from './names'
+import { assertAccountName, assertServerName } from './names'
 import { renderOutput, type McpxContext } from './output'
 import { requestRuntime } from './runtime-client'
 import { runSkillCommand } from './skill-command'
@@ -39,10 +41,11 @@ type HandlerOptions<TInput extends Record<string, unknown>> = {
 }
 
 type AddServerInput = {
-	name: string
+	server: string
 	transport?: 'http' | 'stdio'
 	url?: string
-	bearer?: string | string[]
+	bearer?: string | string[] | Record<string, string>
+	account?: string
 	command?: string
 	args?: string | string[]
 	env?: Record<string, string>
@@ -51,12 +54,26 @@ type AddServerInput = {
 const outputContext = s(
 	v.object({
 		output: v.optional(v.picklist(['optimized', 'raw']), 'optimized'),
+		account: v.optional(
+			v.pipe(
+				v.string(),
+				v.description(
+					'Tool calls only: use this account for this one call, whatever the account selection says',
+				),
+			),
+		),
 	}),
 )
 
-const addInput = s(
+const serverField = v.pipe(v.string(), v.description('Global server name'))
+const accountField = v.pipe(
+	v.string(),
+	v.description('Account name: a-z, 0-9, ".", "_", "@", "-"'),
+)
+
+const serverAddInput = s(
 	v.object({
-		name: v.pipe(v.string(), v.description('Global server name')),
+		server: serverField,
 		transport: v.optional(
 			v.pipe(
 				v.picklist(['http', 'stdio']),
@@ -72,10 +89,20 @@ const addInput = s(
 		),
 		bearer: v.optional(
 			v.pipe(
-				v.union([v.string(), v.array(v.string())]),
+				v.union([
+					v.string(),
+					v.array(v.string()),
+					v.record(v.string(), v.string()),
+				]),
 				v.description(
-					"Token or env reference ('env:NAME', kept live); several round-robin. Prefer env:NAME, or pass the object via stdin so a literal stays off argv",
+					"Token or env reference ('env:NAME', kept live). An array makes accounts 1..n that rotate round-robin; { name: value } names the accounts. Prefer env:NAME, or pass the object via stdin so a literal stays off argv",
 				),
+			),
+		),
+		account: v.optional(
+			v.pipe(
+				v.string(),
+				v.description("The first account's name (default 'default')"),
 			),
 		),
 		command: v.optional(
@@ -96,9 +123,9 @@ const addInput = s(
 	}),
 )
 
-const removeInput = s(
+const serverRemoveInput = s(
 	v.object({
-		name: v.optional(
+		server: v.optional(
 			v.pipe(
 				v.string(),
 				v.description(
@@ -109,9 +136,65 @@ const removeInput = s(
 	}),
 )
 
-const loginInput = s(
+const accountListInput = s(
 	v.object({
-		name: v.pipe(v.string(), v.description('Registered OAuth server name')),
+		server: v.optional(
+			v.pipe(
+				v.string(),
+				v.description('Server name; omit for every server with accounts'),
+			),
+		),
+	}),
+)
+
+const accountAddInput = s(
+	v.object({
+		server: serverField,
+		account: accountField,
+		bearer: v.optional(
+			v.pipe(
+				v.string(),
+				v.description(
+					"Bearer servers: the token or 'env:NAME'. OAuth servers sign in through the browser instead",
+				),
+			),
+		),
+	}),
+)
+
+const accountLoginInput = s(
+	v.object({
+		server: serverField,
+		account: v.optional(
+			v.pipe(
+				v.string(),
+				v.description(
+					'Existing account to sign in again; omit for the only or pinned account',
+				),
+			),
+		),
+	}),
+)
+
+const accountSelectInput = s(
+	v.object({
+		server: serverField,
+		account: v.optional(
+			v.pipe(v.string(), v.description('Pin this account for every call')),
+		),
+		strategy: v.optional(
+			v.pipe(
+				v.picklist(['round-robin', 'random']),
+				v.description('Rotate every call over all usable accounts'),
+			),
+		),
+	}),
+)
+
+const accountRemoveInput = s(
+	v.object({
+		server: serverField,
+		account: accountField,
 	}),
 )
 
@@ -141,7 +224,23 @@ export async function runMcpx(
 	cwd: string,
 	mainPath: string,
 ): Promise<void> {
-	const schemas = new SchemaResync(mainPath)
+	const moved = argv[0] ? MOVED_COMMANDS[argv[0]] : undefined
+	if (moved) {
+		process.stderr.write(
+			`mcpx: ${argv[0]} moved to ${moved}, and its "name" field is now "server". See mcpx @schema '${moved.split('.')[0]}.*'.\n`,
+		)
+		process.exitCode = 2
+		return
+	}
+	const contextAccount = accountFromContext(argv)
+	if (contextAccount && argv[0]?.startsWith('@')) {
+		process.stderr.write(
+			'mcpx: --context account applies to tool calls only; manage accounts with mcpx @account.*.\n',
+		)
+		process.exitCode = 2
+		return
+	}
+	const schemas = new SchemaResync(mainPath, contextAccount)
 	let registry = await schemas.registry()
 	// A tool the cache has never seen may be one the server added since: ask
 	// the server before calling it unknown (ADR 0011).
@@ -172,10 +271,13 @@ export async function runMcpx(
  */
 class SchemaResync {
 	readonly #mainPath: string
+	readonly #account: string | undefined
 	readonly #synced = new Map<string, Promise<RegistryView>>()
 
-	constructor(mainPath: string) {
+	/** `account`: the Call's override, so a resync lists what it will see. */
+	constructor(mainPath: string, account?: string) {
 		this.#mainPath = mainPath
+		this.#account = account
 	}
 
 	async registry(): Promise<RegistryView> {
@@ -183,21 +285,22 @@ class SchemaResync {
 			{ requestId: crypto.randomUUID(), op: 'registrySnapshot' },
 			this.#mainPath,
 		)) as RuntimeRegistrySnapshot
-		return { servers: snapshot.servers as unknown as RegistryConfig['servers'] }
+		return { servers: snapshot.servers }
 	}
 
 	resync(serverName: string): Promise<RegistryView> {
 		let synced = this.#synced.get(serverName)
 		if (!synced) {
-			synced = requestRuntime(
-				{
-					requestId: crypto.randomUUID(),
-					op: 'syncSchemas',
-					serverNames: [serverName],
-				},
-				this.#mainPath,
-				{ onEvent: renderRuntimeProgress, onInput: promptForRuntimeInput },
-			).then(() => this.registry())
+			const intent: Extract<RuntimeIntent, { op: 'syncSchemas' }> = {
+				requestId: crypto.randomUUID(),
+				op: 'syncSchemas',
+				serverNames: [serverName],
+			}
+			if (this.#account) intent.account = this.#account
+			synced = requestRuntime(intent, this.#mainPath, {
+				onEvent: renderRuntimeProgress,
+				onInput: promptForRuntimeInput,
+			}).then(() => this.registry())
 			this.#synced.set(serverName, synced)
 		}
 		return synced
@@ -232,27 +335,73 @@ function toolTarget(
 function buildRouter(registry: RegistryView, schemas?: SchemaResync): Router {
 	return {
 		...buildServerRouter(registry, schemas),
-		'@add': c
-			.meta({
+		'@server': group(
+			{ description: 'Register and remove global MCP servers.' },
+			{
+				add: c
+					.meta({
+						description:
+							'Add a global MCP server, discover its auth and tool schema, and sign in when it asks for OAuth.',
+						examples: [
+							`mcpx @server.add "{ server: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: 'env:POSTHOG_AUTH_HEADER' }"`,
+							`mcpx @server.add "{ server: 'open-design', transport: 'stdio', command: 'node', args: ['/path/to/open-design/apps/daemon/dist/cli.js', 'mcp'] }"`,
+						],
+					})
+					.input(serverAddInput),
+				remove: c
+					.meta({
+						description:
+							'Remove a global MCP server with all its accounts and credentials.',
+					})
+					.input(serverRemoveInput),
+			},
+		),
+		'@account': group(
+			{
 				description:
-					'Add a global MCP server and discover its auth and tool schema.',
-				examples: [
-					`mcpx @add "{ name: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: 'env:POSTHOG_AUTH_HEADER' }"`,
-					`mcpx @add "{ name: 'open-design', transport: 'stdio', command: 'node', args: ['/path/to/open-design/apps/daemon/dist/cli.js', 'mcp'] }"`,
-				],
-			})
-			.input(addInput),
-		'@remove': c
-			.meta({
-				description: 'Remove a global MCP server and its cached credentials.',
-			})
-			.input(removeInput),
-		'@login': c
-			.meta({
-				description:
-					'Sign in to an OAuth MCP server in the browser, replacing its current grant (e.g. to switch accounts). The old grant stays until the new sign-in succeeds.',
-			})
-			.input(loginInput),
+					'Manage the accounts (credentials) of a server and which one each call uses.',
+			},
+			{
+				list: c
+					.meta({
+						description:
+							'Show each account, its health, and the account selection.',
+					})
+					.input(accountListInput),
+				add: c
+					.meta({
+						description:
+							'Add a named account: OAuth signs it in through the browser, bearer stores its value. Fails if it exists.',
+						examples: [
+							`mcpx @account.add "{ server: 'higgsfield', account: 'b' }"`,
+							`mcpx @account.add "{ server: 'posthog', account: 'personal', bearer: 'env:POSTHOG_PERSONAL' }"`,
+						],
+					})
+					.input(accountAddInput),
+				login: c
+					.meta({
+						description:
+							'Sign an existing OAuth account in again in the browser. Its old grant stays until the new sign-in succeeds.',
+					})
+					.input(accountLoginInput),
+				select: c
+					.meta({
+						description:
+							'Choose the account calls use: pin one, or rotate over all (round-robin, random). Global to the user; for one call prefer --context "{ account }".',
+						examples: [
+							`mcpx @account.select "{ server: 'sentry', account: 'celados' }"`,
+							`mcpx @account.select "{ server: 'higgsfield', strategy: 'round-robin' }"`,
+						],
+					})
+					.input(accountSelectInput),
+				remove: c
+					.meta({
+						description:
+							'Remove one account and its credential. Not the last one (use @server.remove) or the pinned one (pin another first).',
+					})
+					.input(accountRemoveInput),
+			},
+		),
 		'@daemon': group(
 			{ description: 'Inspect or stop the local mcpxd daemon.' },
 			{
@@ -310,12 +459,25 @@ function buildServerRouter(
 }
 
 // argc already prints the tool count beside the group; this line says what the
-// server is for, from its own handshake (cached with its schema).
+// server is for, from its own handshake (cached with its schema), and which
+// accounts it holds when it has more than one. Health is `@account.list`'s.
 function describeServer(
 	serverName: string,
-	server: { description?: string },
+	server: RegistryView['servers'][string] | { description?: string },
 ): string {
-	return server.description || serverName
+	const description = server.description || serverName
+	const accounts = 'auth' in server ? accountsOf(server) : []
+	if (accounts.length < 2) return description
+	const selection = selectionOf(server as RegistryView['servers'][string])
+	const listed =
+		selection?.strategy === 'pinned'
+			? accounts
+					.map((account) =>
+						account === selection.account ? `${account}*` : account,
+					)
+					.join(', ')
+			: `${accounts.join(', ')} (${selection?.strategy})`
+	return `${description} [accounts: ${listed}]`
 }
 
 function describeTool(
@@ -383,6 +545,9 @@ function buildHandlers(
 							toolName: tool.name,
 							input: options.input,
 							notificationMode: notificationModeFromEnv(),
+							...(options.context.account
+								? { account: options.context.account }
+								: {}),
 						},
 						mainPath,
 						{ onEvent: renderRuntimeProgress, onInput: promptForRuntimeInput },
@@ -391,7 +556,13 @@ function buildHandlers(
 					throw domainError(
 						'MCP_CALL_FAILED',
 						error instanceof Error ? error.message : String(error),
-						{ server: serverName, tool: tool.name },
+						{
+							server: serverName,
+							tool: tool.name,
+							...(options.context.account
+								? { account: options.context.account }
+								: {}),
+						},
 					)
 				}
 				return await renderOutput(runtimeCallOutput(result), options.context)
@@ -400,68 +571,124 @@ function buildHandlers(
 		handlers[serverName] = serverHandlers
 	}
 
-	handlers['@add'] = async (options: HandlerOptions<AddServerInput>) => {
-		const input = options.input
-		const name = assertServerName(input.name)
-		const discovered = addDiscoverOptions(name, input)
-		const intent: Extract<RuntimeIntent, { op: 'addServer' }> = {
-			requestId: crypto.randomUUID(),
-			op: 'addServer',
-			serverName: name,
-			transport: discovered.transport,
-		}
-		if (discovered.transport === 'stdio') {
-			intent.command = discovered.command
-			if (discovered.args) intent.args = discovered.args
-			if (discovered.env) intent.env = discovered.env
-		} else {
-			intent.url = discovered.url
-			const bearer = normalizeStringList(discovered.bearer)
-			if (bearer) intent.bearer = bearer
-		}
-		return await renderOutput(
-			await requestRuntime(intent, mainPath, {
-				onEvent: renderRuntimeProgress,
-				onInput: promptForRuntimeInput,
-			}),
-			options.context,
-		)
-	}
+	const runtime = (intent: RuntimeIntent, context: McpxContext) =>
+		requestRuntime(intent, mainPath, {
+			onEvent: renderRuntimeProgress,
+			onInput: promptForRuntimeInput,
+		}).then((result) => renderOutput(result, context))
 
-	handlers['@login'] = async (options: HandlerOptions<{ name: string }>) => {
-		return await renderOutput(
-			await requestRuntime(
-				{
-					requestId: crypto.randomUUID(),
-					op: 'syncSchemas',
-					serverNames: [assertServerName(options.input.name)],
-					signIn: true,
-				},
-				mainPath,
-				{ onEvent: renderRuntimeProgress, onInput: promptForRuntimeInput },
-			),
-			options.context,
-		)
-	}
-
-	handlers['@remove'] = async (options: HandlerOptions<{ name?: string }>) => {
-		const rawName = options.input.name
-		const names =
-			rawName === undefined
-				? await promptForServersToRemove(registry)
-				: parseRemoveNames(rawName)
-
-		return await renderOutput(
-			await requestRuntime(
+	handlers['@server'] = {
+		add: async (options: HandlerOptions<AddServerInput>) => {
+			const input = options.input
+			const name = assertServerName(input.server)
+			const discovered = addDiscoverOptions(name, input)
+			const intent: Extract<RuntimeIntent, { op: 'addServer' }> = {
+				requestId: crypto.randomUUID(),
+				op: 'addServer',
+				serverName: name,
+				transport: discovered.transport,
+			}
+			if (input.account) intent.account = assertAccountName(input.account)
+			if (discovered.transport === 'stdio') {
+				intent.command = discovered.command
+				if (discovered.args) intent.args = discovered.args
+				if (discovered.env) intent.env = discovered.env
+			} else {
+				intent.url = discovered.url
+				const bearer = discovered.bearer
+				if (bearer !== undefined)
+					intent.bearer = typeof bearer === 'string' ? [bearer] : bearer
+			}
+			return runtime(intent, options.context)
+		},
+		remove: async (options: HandlerOptions<{ server?: string }>) => {
+			const rawName = options.input.server
+			const names =
+				rawName === undefined
+					? await promptForServersToRemove(registry)
+					: parseRemoveNames(rawName)
+			return runtime(
 				{
 					requestId: crypto.randomUUID(),
 					op: 'removeServers',
 					serverNames: names,
 				},
-				mainPath,
+				options.context,
+			)
+		},
+	}
+
+	handlers['@account'] = {
+		list: async (options: HandlerOptions<{ server?: string }>) => {
+			const intent: Extract<RuntimeIntent, { op: 'listAccounts' }> = {
+				requestId: crypto.randomUUID(),
+				op: 'listAccounts',
+			}
+			if (options.input.server)
+				intent.serverName = assertServerName(options.input.server)
+			return runtime(intent, options.context)
+		},
+		add: async (
+			options: HandlerOptions<{
+				server: string
+				account: string
+				bearer?: string
+			}>,
+		) => {
+			const intent: Extract<RuntimeIntent, { op: 'addAccount' }> = {
+				requestId: crypto.randomUUID(),
+				op: 'addAccount',
+				serverName: assertServerName(options.input.server),
+				account: assertAccountName(options.input.account),
+			}
+			if (options.input.bearer) intent.bearer = options.input.bearer
+			return runtime(intent, options.context)
+		},
+		login: async (
+			options: HandlerOptions<{ server: string; account?: string }>,
+		) => {
+			const serverName = assertServerName(options.input.server)
+			const account =
+				options.input.account === undefined
+					? await promptForRotatingAccount(registry, serverName)
+					: assertAccountName(options.input.account)
+			const intent: Extract<RuntimeIntent, { op: 'loginAccount' }> = {
+				requestId: crypto.randomUUID(),
+				op: 'loginAccount',
+				serverName,
+			}
+			if (account) intent.account = account
+			return runtime(intent, options.context)
+		},
+		select: async (
+			options: HandlerOptions<{
+				server: string
+				account?: string
+				strategy?: 'round-robin' | 'random'
+			}>,
+		) => {
+			const intent: Extract<RuntimeIntent, { op: 'selectAccount' }> = {
+				requestId: crypto.randomUUID(),
+				op: 'selectAccount',
+				serverName: assertServerName(options.input.server),
+			}
+			if (options.input.account)
+				intent.account = assertAccountName(options.input.account)
+			if (options.input.strategy) intent.strategy = options.input.strategy
+			return runtime(intent, options.context)
+		},
+		remove: async (
+			options: HandlerOptions<{ server: string; account: string }>,
+		) =>
+			runtime(
+				{
+					requestId: crypto.randomUUID(),
+					op: 'removeAccount',
+					serverName: assertServerName(options.input.server),
+					account: assertAccountName(options.input.account),
+				},
+				options.context,
 			),
-			options.context,
-		)
 	}
 
 	handlers['@daemon'] = {
@@ -557,15 +784,74 @@ function runtimeCallOutput(value: unknown): unknown {
 		result: unknown
 		notifications?: Parameters<typeof daemonOutputEnvelope>[0]['notifications']
 		toolsChanged?: boolean
+		account?: string
 	}
-	if (response.notifications?.length || response.toolsChanged) {
+	if (
+		response.notifications?.length ||
+		response.toolsChanged ||
+		response.account
+	) {
 		return daemonOutputEnvelope({
 			result: response.result,
 			notifications: response.notifications ?? [],
 			toolsChanged: response.toolsChanged === true,
+			account: response.account,
 		})
 	}
 	return response.result
+}
+
+/** The old flat registry commands; they moved under `@server` and `@account`. */
+const MOVED_COMMANDS: Record<string, string> = {
+	'@add': '@server.add',
+	'@remove': '@server.remove',
+	'@login': '@account.login',
+}
+
+/** The `account` a tool call's `--context` (or ARGC_CTX) names, if any. */
+function accountFromContext(argv: string[]): string | undefined {
+	let raw: string | undefined = process.env.ARGC_CTX
+	for (let index = 0; index < argv.length; index++) {
+		const token = argv[index]!
+		if (token === '--context') raw = argv[index + 1]
+		else if (token.startsWith('--context=')) raw = token.slice(10)
+	}
+	if (!raw) return undefined
+	try {
+		const parsed = JSON5.parse(raw) as { account?: unknown }
+		return typeof parsed?.account === 'string' && parsed.account
+			? parsed.account
+			: undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * `@account.login` without an account on a rotating multi-account server:
+ * pick one on a TTY; otherwise let the Runtime explain the choice.
+ */
+async function promptForRotatingAccount(
+	registry: RegistryView,
+	serverName: string,
+): Promise<string | undefined> {
+	const server = registry.servers[serverName]
+	const accounts = accountsOf(server)
+	if (
+		accounts.length < 2 ||
+		selectionOf(server)?.strategy === 'pinned' ||
+		!process.stdin.isTTY
+	)
+		return undefined
+	const choice = await select({
+		message: `Sign in which ${serverName} account?`,
+		options: accounts.map((account) => ({ value: account, label: account })),
+	})
+	if (isCancel(choice)) {
+		cancel('Sign-in cancelled.')
+		process.exit(1)
+	}
+	return choice
 }
 
 function addDiscoverOptions(name: string, input: AddServerInput) {
@@ -598,7 +884,7 @@ function addDiscoverOptions(name: string, input: AddServerInput) {
 		name: string
 		transport: 'http'
 		url: string
-		bearer?: string | string[]
+		bearer?: string | string[] | Record<string, string>
 	} = {
 		name,
 		transport: 'http',
@@ -634,7 +920,7 @@ async function promptForServersToRemove(
 
 	if (!process.stdin.isTTY) {
 		throw new Error(
-			'mcpx @remove requires --name when not running in an interactive terminal.',
+			'mcpx @server.remove requires server when not running in an interactive terminal.',
 		)
 	}
 

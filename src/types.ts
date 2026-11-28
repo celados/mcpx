@@ -5,10 +5,19 @@ export type AuthDiscovery =
 	| { kind: 'oauth' }
 	| {
 			kind: 'bearer'
-			credentials: BearerCredential[]
-			strategy: 'round-robin'
-			confidence: 'configured'
+			/** One Account per credential, in declared order. */
+			accounts: Array<{ name: string; credential: BearerCredential }>
+			selection: AccountSelection
 	  }
+
+/**
+ * The declared rule that chooses the Account for a Call (ADR 0012). Only
+ * `pinned` names an Account; rotation picks among usable ones.
+ */
+export type AccountSelection =
+	| { strategy: 'pinned'; account: string }
+	| { strategy: 'round-robin' }
+	| { strategy: 'random' }
 
 export type BearerCredential =
 	| { kind: 'env'; name: string }
@@ -53,11 +62,6 @@ export type ServerRefreshStatus = {
 	checkedAt: string
 	status: 'ok' | 'reauth-required' | 'unreachable'
 	message?: string
-}
-
-export type RegistryConfig = {
-	version: 1
-	servers: Record<string, ServerConfig>
 }
 
 export type JsonSchema = Record<string, unknown>

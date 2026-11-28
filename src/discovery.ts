@@ -18,7 +18,9 @@ export type DiscoverServerOptions = {
 	| {
 			transport?: 'http'
 			url: string
-			bearer?: string | string[]
+			bearer?: string | string[] | Record<string, string>
+			/** The first bearer Account's name, for a single value. */
+			account?: string | undefined
 			headers?: Record<string, string>
 	  }
 	| {
@@ -35,7 +37,7 @@ export async function discoverServer(
 	if (options.transport === 'stdio') return discoverStdioServer(options)
 
 	const url = new URL(options.url)
-	const configuredAuth = authFromBearerValues(options.bearer)
+	const configuredAuth = authFromBearerValues(options.bearer, options.account)
 	const server: ServerConfig = {
 		transport: 'http',
 		url: url.toString(),
@@ -56,14 +58,14 @@ export async function discoverServer(
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
 		// The challenge, not a probe, says the server wants OAuth (ADR 0009); the
-		// Runtime's @add goes on to sign in (ADR 0010).
+		// Runtime's @server.add goes on to sign in (ADR 0010).
 		if (!configuredAuth && authorizationChallenge(error)) {
 			server.auth = { kind: 'oauth' }
 			return {
 				server,
 				status: 'auth-required',
 				message:
-					'Authentication is required before tool schemas can be listed. Run `mcpx @login` to sign in.',
+					'Authentication is required before tool schemas can be listed. Run `mcpx @account.login` to sign in.',
 			}
 		}
 		if (configuredAuth && authorizationChallenge(error)) {

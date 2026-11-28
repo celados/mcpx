@@ -1,6 +1,6 @@
 import { cancel, isCancel, multiselect } from '@clack/prompts'
 
-import type { RegistryConfig } from './types'
+import type { RuntimeRegistrySnapshot } from './runtime-stores'
 
 import {
 	buildMcpxSkillMarkdown,
@@ -13,7 +13,8 @@ export type SkillCommandInput = {
 	show?: string
 }
 
-export type RegistryView = Pick<RegistryConfig, 'servers'>
+/** The Runtime's registry snapshot: declarations merged with cached schemas. */
+export type RegistryView = Pick<RuntimeRegistrySnapshot, 'servers'>
 
 export async function runSkillCommand(
 	registry: RegistryView,
@@ -23,7 +24,7 @@ export async function runSkillCommand(
 	const availableServers = Object.keys(registry.servers).sort()
 	if (availableServers.length === 0) {
 		throw new Error(
-			`No MCP servers are registered. Run mcpx @add "{ name: '<name>', url: '<url>' }" first.`,
+			`No MCP servers are registered. Run mcpx @server.add "{ server: '<name>', url: '<url>' }" first.`,
 		)
 	}
 
