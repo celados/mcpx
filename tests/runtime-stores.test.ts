@@ -83,29 +83,37 @@ describe('Runtime state stores', () => {
 		const stores = await openRuntimeStores(root)
 
 		expect(await stores.registry.read()).toEqual({
-			version: 2,
+			version: 3,
 			servers: {
 				fixture: {
 					url: 'https://fixture.example/mcp',
 					auth: {
 						kind: 'bearer',
-						strategy: 'round-robin',
-						confidence: 'configured',
-						credentials: [
-							{ kind: 'stored', key: 'fixture:bearer:0' },
-							{ kind: 'env', name: 'FIXTURE_TOKEN' },
-						],
+						accounts: ['1', '2'],
+						sources: {
+							'1': { kind: 'stored' },
+							'2': { kind: 'env', name: 'FIXTURE_TOKEN' },
+						},
+						selection: { strategy: 'round-robin' },
 					},
 				},
 				stdio: { transport: 'stdio', command: 'fixture-command' },
-				manual: { url: 'https://manual.example/mcp', auth: { kind: 'oauth' } },
+				manual: {
+					url: 'https://manual.example/mcp',
+					auth: {
+						kind: 'oauth',
+						accounts: ['default'],
+						selection: { strategy: 'pinned', account: 'default' },
+					},
+				},
 				guessed: { url: 'https://guessed.example/mcp', auth: { kind: 'none' } },
 			},
 		})
 		expect(await stores.credentials.read()).toEqual({
-			version: 3,
+			version: 4,
 			oauth: {
 				manual: {
+					// A manual client belongs to the server, shared by its Accounts.
 					client: {
 						registration: 'manual',
 						redirectUri: 'http://127.0.0.1:65245/callback',
@@ -114,17 +122,21 @@ describe('Runtime state stores', () => {
 							client_secret: 'client-secret',
 						},
 					},
-					tokens: {
-						value: {
-							access_token: 'oauth-secret',
-							token_type: 'user',
-							refresh_token: 'refresh-secret',
+					accounts: {
+						default: {
+							tokens: {
+								value: {
+									access_token: 'oauth-secret',
+									token_type: 'user',
+									refresh_token: 'refresh-secret',
+								},
+								expiresAt: '2026-08-03T00:00:00.000Z',
+							},
 						},
-						expiresAt: '2026-08-03T00:00:00.000Z',
 					},
 				},
 			},
-			bearer: { 'fixture:bearer:0': 'bearer-secret' },
+			bearer: { fixture: { '1': 'bearer-secret' } },
 			headers: { fixture: { 'x-api-key': 'header-secret' } },
 			stdioEnv: { stdio: { FIXTURE_SECRET: 'stdio-secret' } },
 		})
@@ -164,12 +176,14 @@ describe('Runtime state stores', () => {
 			Array.from({ length: 12 }, (_, index) =>
 				stores.updateState(async (state) => {
 					await Bun.sleep(index % 3)
-					state.credentials.bearer[`identity-${index}`] = `value-${index}`
+					state.credentials.headers[`identity-${index}`] = {
+						value: `value-${index}`,
+					}
 				}),
 			),
 		)
 
-		expect(Object.keys((await stores.credentials.read()).bearer)).toHaveLength(
+		expect(Object.keys((await stores.credentials.read()).headers)).toHaveLength(
 			12,
 		)
 	})
@@ -185,21 +199,111 @@ describe('Runtime state stores', () => {
 			for (const name of ['first', 'second']) {
 				state.registry.servers[name] = {
 					url: 'http://127.0.0.1:1/mcp',
-					auth: { kind: 'oauth' },
+					auth: {
+						kind: 'oauth',
+						accounts: ['default'],
+						selection: { strategy: 'pinned', account: 'default' },
+					},
 				}
-				state.credentials.oauth[name] = grant
+				state.credentials.oauth[name] = { accounts: { default: grant } }
 			}
 		})
 
 		expect(await stores.removeServers(['first'])).toEqual([
-			{ name: 'first', tokenRemoved: true },
+			{ server: 'first', tokenRemoved: true },
 		])
-		expect((await stores.credentials.read()).oauth).toEqual({ second: grant })
+		expect((await stores.credentials.read()).oauth).toEqual({
+			second: { accounts: { default: grant } },
+		})
 		await stores.upsertServer('second', {
 			url: 'http://127.0.0.1:1/mcp',
 			auth: { kind: 'oauth' },
 		})
 		expect((await stores.credentials.read()).oauth).toEqual({})
+	})
+
+	it('gives published single-credential state its Accounts in one commit', async () => {
+		const root = await fs.mkdtemp(path.join(tmpdir(), 'mcpx-runtime-stores-'))
+		roots.push(root)
+		const stateDir = path.join(root, 'state-v2')
+		await fs.mkdir(stateDir)
+		const grant = {
+			client: {
+				registration: 'dynamic' as const,
+				information: { client_id: 'dcr' },
+			},
+			tokens: { value: { access_token: 'oauth-secret', token_type: 'Bearer' } },
+		}
+		await fs.writeFile(
+			path.join(stateDir, 'registry.json'),
+			JSON.stringify({
+				version: 2,
+				servers: {
+					higgsfield: { url: 'https://h.example/mcp', auth: { kind: 'oauth' } },
+					fresh: { url: 'https://f.example/mcp', auth: { kind: 'oauth' } },
+					promoted: { url: 'https://p.example/mcp', auth: { kind: 'none' } },
+					posthog: {
+						url: 'https://ph.example/mcp',
+						auth: {
+							kind: 'bearer',
+							strategy: 'round-robin',
+							confidence: 'configured',
+							credentials: [{ kind: 'stored', key: 'posthog:bearer:0' }],
+						},
+					},
+				},
+			}),
+		)
+		await fs.writeFile(
+			path.join(stateDir, 'credentials.json'),
+			JSON.stringify({
+				version: 3,
+				oauth: { higgsfield: grant, promoted: grant },
+				bearer: { 'posthog:bearer:0': 'ph-secret' },
+				headers: {},
+				stdioEnv: {},
+			}),
+		)
+		await fs.writeFile(
+			path.join(stateDir, 'schema-cache.json'),
+			JSON.stringify({ version: 1, servers: {} }),
+		)
+
+		const stores = await openRuntimeStores(root)
+		const pinned = { strategy: 'pinned', account: 'default' } as const
+		expect((await stores.registry.read()).servers).toEqual({
+			higgsfield: {
+				url: 'https://h.example/mcp',
+				auth: { kind: 'oauth', accounts: ['default'], selection: pinned },
+			},
+			fresh: {
+				url: 'https://f.example/mcp',
+				auth: { kind: 'oauth', accounts: [], selection: pinned },
+			},
+			promoted: {
+				url: 'https://p.example/mcp',
+				auth: { kind: 'oauth', accounts: ['default'], selection: pinned },
+			},
+			posthog: {
+				url: 'https://ph.example/mcp',
+				auth: {
+					kind: 'bearer',
+					accounts: ['default'],
+					sources: { default: { kind: 'stored' } },
+					selection: pinned,
+				},
+			},
+		})
+		expect(await stores.credentials.read()).toEqual({
+			version: 4,
+			oauth: {
+				higgsfield: { accounts: { default: grant } },
+				promoted: { accounts: { default: grant } },
+			},
+			bearer: { posthog: { default: 'ph-secret' } },
+			headers: {},
+			stdioEnv: {},
+		})
 	})
 
 	it('keeps a server description in the Schema Cache, not the declaration', async () => {

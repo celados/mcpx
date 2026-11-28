@@ -1,6 +1,6 @@
 import { MCPX_VERSION } from './version'
 
-export const DAEMON_PROTOCOL_VERSION = 4
+export const DAEMON_PROTOCOL_VERSION = 5
 
 export type NotificationMode = 'buffer' | 'discard'
 
@@ -68,6 +68,8 @@ export type RuntimeIntent =
 			toolName: string
 			input: Record<string, unknown>
 			notificationMode?: NotificationMode
+			/** One Call on this Account, whatever the Selection says. */
+			account?: string
 	  }
 	| {
 			requestId: string
@@ -75,7 +77,10 @@ export type RuntimeIntent =
 			serverName: string
 			transport: 'http' | 'stdio'
 			url?: string
-			bearer?: string[]
+			/** One value, several (round-robin), or named Accounts. */
+			bearer?: string[] | Record<string, string>
+			/** The first Account's name. */
+			account?: string
 			command?: string
 			args?: string[]
 			env?: Record<string, string>
@@ -85,8 +90,40 @@ export type RuntimeIntent =
 			requestId: string
 			op: 'syncSchemas'
 			serverNames: string[]
-			/** Replace each OAuth grant with a new browser sign-in. */
-			signIn?: boolean
+			/** List as this Account (a CLI resync for an overridden Call). */
+			account?: string
+	  }
+	| {
+			requestId: string
+			op: 'listAccounts'
+			serverName?: string
+	  }
+	| {
+			requestId: string
+			op: 'addAccount'
+			serverName: string
+			account: string
+			/** Bearer servers: the Account's value or `env:NAME`. */
+			bearer?: string
+	  }
+	| {
+			requestId: string
+			op: 'loginAccount'
+			serverName: string
+			account?: string
+	  }
+	| {
+			requestId: string
+			op: 'selectAccount'
+			serverName: string
+			account?: string
+			strategy?: 'pinned' | 'round-robin' | 'random'
+	  }
+	| {
+			requestId: string
+			op: 'removeAccount'
+			serverName: string
+			account: string
 	  }
 	| { requestId: string; op: 'status' }
 	| { requestId: string; op: 'stop' }
@@ -132,6 +169,7 @@ export function parseRuntimeIntent(
 				'toolName',
 				'input',
 				'notificationMode',
+				'account',
 			]
 			if (
 				!hasOnly(value, allowed) ||
@@ -139,6 +177,7 @@ export function parseRuntimeIntent(
 				!isNonEmptyString(value.serverName) ||
 				!isNonEmptyString(value.toolName) ||
 				!isRecord(value.input) ||
+				!isOptionalString(value.account) ||
 				(value.notificationMode !== undefined &&
 					value.notificationMode !== 'buffer' &&
 					value.notificationMode !== 'discard')
@@ -155,6 +194,7 @@ export function parseRuntimeIntent(
 				'transport',
 				'url',
 				'bearer',
+				'account',
 				'command',
 				'args',
 				'env',
@@ -166,7 +206,10 @@ export function parseRuntimeIntent(
 				(value.transport !== 'http' && value.transport !== 'stdio') ||
 				(value.url !== undefined && !isNonEmptyString(value.url)) ||
 				(value.command !== undefined && !isNonEmptyString(value.command)) ||
-				(value.bearer !== undefined && !isStringArray(value.bearer)) ||
+				(value.bearer !== undefined &&
+					!isStringArray(value.bearer) &&
+					!isStringRecord(value.bearer)) ||
+				!isOptionalString(value.account) ||
 				(value.args !== undefined && !isStringArray(value.args)) ||
 				(value.env !== undefined && !isStringRecord(value.env))
 			) {
@@ -180,10 +223,56 @@ export function parseRuntimeIntent(
 				? (value as RuntimeIntent)
 				: invalidFrame()
 		case 'syncSchemas':
-			return hasOnly(value, ['requestId', 'op', 'serverNames', 'signIn']) &&
+			return hasOnly(value, ['requestId', 'op', 'serverNames', 'account']) &&
 				hasRequired(value, ['requestId', 'op', 'serverNames']) &&
 				isStringArray(value.serverNames) &&
-				(value.signIn === undefined || typeof value.signIn === 'boolean')
+				isOptionalString(value.account)
+				? (value as RuntimeIntent)
+				: invalidFrame()
+		case 'listAccounts':
+			return hasOnly(value, ['requestId', 'op', 'serverName']) &&
+				isOptionalString(value.serverName)
+				? (value as RuntimeIntent)
+				: invalidFrame()
+		case 'addAccount':
+			return hasOnly(value, [
+				'requestId',
+				'op',
+				'serverName',
+				'account',
+				'bearer',
+			]) &&
+				isNonEmptyString(value.serverName) &&
+				isNonEmptyString(value.account) &&
+				isOptionalString(value.bearer)
+				? (value as RuntimeIntent)
+				: invalidFrame()
+		case 'loginAccount':
+			return hasOnly(value, ['requestId', 'op', 'serverName', 'account']) &&
+				isNonEmptyString(value.serverName) &&
+				isOptionalString(value.account)
+				? (value as RuntimeIntent)
+				: invalidFrame()
+		case 'selectAccount':
+			return hasOnly(value, [
+				'requestId',
+				'op',
+				'serverName',
+				'account',
+				'strategy',
+			]) &&
+				isNonEmptyString(value.serverName) &&
+				isOptionalString(value.account) &&
+				(value.strategy === undefined ||
+					value.strategy === 'pinned' ||
+					value.strategy === 'round-robin' ||
+					value.strategy === 'random')
+				? (value as RuntimeIntent)
+				: invalidFrame()
+		case 'removeAccount':
+			return hasExactly(value, ['requestId', 'op', 'serverName', 'account']) &&
+				isNonEmptyString(value.serverName) &&
+				isNonEmptyString(value.account)
 				? (value as RuntimeIntent)
 				: invalidFrame()
 		default:
@@ -256,6 +345,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.length > 0
+}
+
+function isOptionalString(value: unknown): boolean {
+	return value === undefined || isNonEmptyString(value)
 }
 
 function isStringArray(value: unknown): value is string[] {

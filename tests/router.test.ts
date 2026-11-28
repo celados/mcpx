@@ -9,10 +9,9 @@ describe('router', () => {
 		})
 
 		expect(Object.keys(router).sort()).toEqual([
-			'@add',
+			'@account',
 			'@daemon',
-			'@login',
-			'@remove',
+			'@server',
 			'@skill-install',
 		])
 	})
@@ -26,6 +25,23 @@ describe('router', () => {
 		// An older cache entry has no description until its next listing.
 		expect(__test.describeServer('sentry', {})).toBe('sentry')
 		expect(__test.describeServer('sentry', { description: '' })).toBe('sentry')
+		const oauth = (selection: object) => ({
+			url: 'https://h.example/mcp',
+			description: 'Higgsfield.',
+			auth: { kind: 'oauth' as const, accounts: ['default', 'b'], selection },
+		})
+		expect(
+			__test.describeServer(
+				'higgsfield',
+				oauth({ strategy: 'pinned', account: 'b' }) as never,
+			),
+		).toBe('Higgsfield. [accounts: default, b*]')
+		expect(
+			__test.describeServer(
+				'higgsfield',
+				oauth({ strategy: 'round-robin' }) as never,
+			),
+		).toBe('Higgsfield. [accounts: default, b (round-robin)]')
 	})
 
 	it('includes title and safety annotations in tool descriptions', () => {
@@ -42,10 +58,10 @@ describe('router', () => {
 		).toBe('Close Page — Close a browser page — [destructive, idempotent]')
 	})
 
-	it('builds stdio discovery options from @add input', () => {
+	it('builds stdio discovery options from @server.add input', () => {
 		expect(
 			__test.addDiscoverOptions('open-design', {
-				name: 'open-design',
+				server: 'open-design',
 				transport: 'stdio',
 				command: 'node',
 				args: ['/path/to/cli.js', 'mcp'],
@@ -60,10 +76,10 @@ describe('router', () => {
 		})
 	})
 
-	it('keeps @add HTTP as the default transport', () => {
+	it('keeps @server.add HTTP as the default transport', () => {
 		expect(
 			__test.addDiscoverOptions('posthog', {
-				name: 'posthog',
+				server: 'posthog',
 				url: 'https://mcp.posthog.com/mcp',
 			}),
 		).toEqual({
@@ -76,7 +92,7 @@ describe('router', () => {
 	it('builds HTTP discovery options with repeatable bearer credentials', () => {
 		expect(
 			__test.addDiscoverOptions('posthog', {
-				name: 'posthog',
+				server: 'posthog',
 				url: 'https://mcp.posthog.com/mcp',
 				bearer: ['env:POSTHOG_TOKEN_A', 'env:POSTHOG_TOKEN_B'],
 			}),

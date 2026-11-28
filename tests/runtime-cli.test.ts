@@ -149,8 +149,8 @@ describe('Runtime CLI adapter lifecycle', () => {
 
 	async function addFixture(url: string): Promise<void> {
 		const added = await runCli([
-			'@add',
-			'--name',
+			'@server.add',
+			'--server',
 			'controlled',
 			'--url',
 			url,

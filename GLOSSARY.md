@@ -26,8 +26,16 @@ _Avoid_: Runtime registry, session config, schema cache
 The durable, sensitive authorization material that lets MCPX act for the user without embedding secrets in server declarations.
 _Avoid_: Auth config, token registry
 
+**Account**:
+A named credential under one server declaration: an OAuth grant or a bearer value. A credentialed HTTP server holds one or more; its first is `default` unless named. Accounts share the declaration and its Schema Cache entry (ADR 0012).
+_Avoid_: Profile, identity, user, second server
+
+**Account Selection**:
+The declared rule choosing the Account for a Call: `pinned` (one Account, saved), `round-robin` or `random` (over usable Accounts). A Call may override it for itself with `--context "{ account }"`.
+_Avoid_: Strategy alone, load balancing, active account
+
 **Credential Identity**:
-The stable authorization identity shared by every server declaration and call that must use the same grant. An OAuth grant belongs to one server declaration, so its Credential Identity is the server name.
+The stable authorization identity shared by every call that must use the same grant: the pair `(server, account)` (ADR 0012).
 _Avoid_: Server key, access token, session ID
 
 **Authorization Challenge**:
@@ -35,7 +43,7 @@ A resource server's `401` or `403 insufficient_scope` answer with its `WWW-Authe
 _Avoid_: Auth probe, auth discovery result
 
 **Authentication Flow**:
-One shared attempt to make a Credential Identity usable: a silent token refresh when possible, otherwise browser authorization. Calls, `@add`, and `@login` join the same flow and wait for its outcome; an Authorization Challenge starts or joins it too.
+One shared attempt to make a Credential Identity usable: a silent token refresh when possible, otherwise browser authorization. Calls, `@server.add`, `@account.add` and `@account.login` join the same flow and wait for its outcome; a refresh-only caller (rotation, background upkeep) never waits on a browser flow; an Authorization Challenge starts or joins it too.
 _Avoid_: Per-command login, token retry
 
 **Caller Input**:

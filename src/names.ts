@@ -44,3 +44,20 @@ export function assignCommandNames(toolNames: string[]): Map<string, string> {
 
 	return result
 }
+
+/** The first Account of a server, unless the user names it. */
+export const DEFAULT_ACCOUNT = 'default'
+
+/** Account names key credential records, so none may shadow a prototype key. */
+export function assertAccountName(name: string): string {
+	const normalized = name.trim().toLowerCase()
+	if (
+		!/^[a-z0-9][a-z0-9._@-]{0,63}$/.test(normalized) ||
+		normalized in Object.prototype
+	) {
+		throw new Error(
+			`Invalid account name "${name}": use 1-64 of a-z, 0-9, ".", "_", "@" or "-", starting with a letter or digit.`,
+		)
+	}
+	return normalized
+}

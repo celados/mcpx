@@ -207,7 +207,14 @@ describe('Schema upkeep', () => {
 		const stores = await openRuntimeStores(root)
 		if (Object.keys(oauth).length > 0)
 			await stores.updateState((state) => {
-				Object.assign(state.credentials.oauth, oauth)
+				for (const [name, grant] of Object.entries(oauth)) {
+					state.credentials.oauth[name] = {
+						accounts: { default: grant as never },
+					}
+					const server = state.registry.servers[name]
+					if (server?.transport !== 'stdio' && server?.auth.kind === 'oauth')
+						server.auth.accounts = ['default']
+				}
 			})
 		return stores
 	}

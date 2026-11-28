@@ -3,6 +3,7 @@ import type { RuntimeError, RuntimeIntent } from './runtime-protocol'
 import type { RuntimeStores } from './runtime-stores'
 
 import { discoverServer, observedSchema } from './discovery'
+import { RuntimeAccounts } from './runtime-accounts'
 import { progressEvent, RuntimeAuthentication } from './runtime-authentication'
 import { RuntimeCall, RuntimeOperationError } from './runtime-call'
 import { DAEMON_PROTOCOL_VERSION } from './runtime-protocol'
@@ -15,6 +16,7 @@ export class McpRuntime {
 	readonly #sessions: RuntimeSessionPool
 	readonly #authentication: RuntimeAuthentication
 	readonly #upkeep: SchemaUpkeep
+	readonly #accounts: RuntimeAccounts
 
 	constructor(
 		stores: RuntimeStores,
@@ -33,6 +35,12 @@ export class McpRuntime {
 				authentication: this.#authentication,
 				onSchemaSignal: this.#upkeep.signal,
 			})
+		this.#accounts = new RuntimeAccounts({
+			stores,
+			sessions: () => this.#sessions,
+			authentication: this.#authentication,
+			signal: this.#upkeep.signal,
+		})
 	}
 
 	/** Background re-listing of stale schemas; never opens a browser. */
@@ -100,7 +108,7 @@ export class McpRuntime {
 			case 'syncSchemas':
 				try {
 					const outcome = await this.#syncSchemas(intent.serverNames, caller, {
-						signIn: intent.signIn === true,
+						account: intent.account,
 					})
 					if (outcome.status === 'disconnected') return
 					await caller.send({
@@ -119,17 +127,26 @@ export class McpRuntime {
 			case 'addServer': {
 				try {
 					const result = await discoverServer(discoveryOptions(intent))
-					await this.#stores.upsertServer(intent.serverName, result.server)
-					const added = {
-						name: intent.serverName,
+					const upsert: { account?: string } = {}
+					if (intent.account) upsert.account = intent.account
+					await this.#stores.upsertServer(
+						intent.serverName,
+						result.server,
+						upsert,
+					)
+					const added: Record<string, unknown> = {
+						server: intent.serverName,
 						transport: result.server.transport ?? 'http',
 						status: result.status,
-						auth:
-							result.server.transport === 'stdio'
-								? undefined
-								: result.server.auth,
 						tools: result.server.tools?.length ?? 0,
 						message: result.message,
+					}
+					if (result.server.transport !== 'stdio') {
+						added.auth = result.server.auth.kind
+						if (result.server.auth.kind === 'bearer')
+							added.accounts = result.server.auth.accounts.map(
+								(account) => account.name,
+							)
 					}
 					// Adding is the user asking to use the server: a challenged listing
 					// goes straight on to browser sign-in, then lists the tools (ADR 0010).
@@ -141,7 +158,7 @@ export class McpRuntime {
 						const outcome = await this.#syncSchemas(
 							[intent.serverName],
 							caller,
-							{ signIn: false },
+							{},
 						)
 						if (outcome.status === 'disconnected') return
 						const failure = outcome.failed[0]
@@ -172,6 +189,27 @@ export class McpRuntime {
 				}
 				return
 			}
+			case 'listAccounts':
+			case 'addAccount':
+			case 'loginAccount':
+			case 'selectAccount':
+			case 'removeAccount':
+				try {
+					const result = await this.#accountOperation(intent, caller)
+					if (result === undefined) return
+					await caller.send({
+						requestId: intent.requestId,
+						kind: 'result',
+						result,
+					})
+				} catch (error) {
+					await caller.send({
+						requestId: intent.requestId,
+						kind: 'error',
+						error: runtimeError(error),
+					})
+				}
+				return
 			case 'removeServers': {
 				const snapshot = await this.#stores.readSnapshot()
 				const missing = intent.serverNames.filter(
@@ -189,6 +227,9 @@ export class McpRuntime {
 					return
 				}
 				const removed = await this.#stores.removeServers(intent.serverNames)
+				await Promise.all(
+					intent.serverNames.map((name) => this.#sessions.evict(name)),
+				)
 				await caller.send({
 					requestId: intent.requestId,
 					kind: 'result',
@@ -205,15 +246,44 @@ export class McpRuntime {
 			}
 		}
 	}
+	#accountOperation(
+		intent: Extract<
+			RuntimeIntent,
+			{
+				op:
+					| 'listAccounts'
+					| 'addAccount'
+					| 'loginAccount'
+					| 'selectAccount'
+					| 'removeAccount'
+			}
+		>,
+		caller: RuntimeCaller,
+	): Promise<unknown> {
+		switch (intent.op) {
+			case 'listAccounts':
+				return this.#accounts.list(intent.serverName)
+			case 'addAccount':
+				return this.#accounts.add(intent, caller)
+			case 'loginAccount':
+				return this.#accounts.login(intent, caller)
+			case 'selectAccount':
+				return this.#accounts.select(intent)
+			case 'removeAccount':
+				return this.#accounts.remove(intent)
+		}
+	}
+
 	/**
 	 * Makes each server's credential usable — interactively, since someone is
-	 * waiting — and lists its tools into the Schema Cache. Used by `@add`,
-	 * `@login`, and a CLI that met a tool or field its cache did not know.
+	 * waiting — and lists its tools into the Schema Cache. Used by
+	 * `@server.add` and a CLI that met a tool or field its cache did not know.
+	 * `account` lists as that Account (a Call overriding its Selection).
 	 */
 	async #syncSchemas(
 		names: string[],
 		caller: RuntimeCaller,
-		options: { signIn: boolean },
+		options: { account?: string | undefined },
 	): Promise<RuntimeSyncOutcome> {
 		const registry = await this.#stores.registry.read()
 		const missing = names.filter((name) => !registry.servers[name])
@@ -258,18 +328,34 @@ export class McpRuntime {
 				if (disconnected || stopped) return
 				try {
 					report(name, 'checking', 'checking credentials')
+					const account =
+						options.account ??
+						this.#sessions.listingAccount(
+							name,
+							(await this.#stores.registry.read()).servers[name],
+						)
+					const authorize: Parameters<RuntimeAuthentication['authorize']>[2] = {
+						onProgress: (progress) =>
+							report(
+								progress.serverName,
+								progress.phase,
+								progress.message,
+								progress.url,
+							),
+					}
+					if (account) authorize.account = account
 					const authorized = await this.#authentication.authorize(
 						name,
 						caller,
-						{
-							signIn: options.signIn,
-							onProgress: (progress) =>
-								report(name, progress.phase, progress.message, progress.url),
-						},
+						authorize,
 					)
 					if (authorized === 'disconnected') return
 					report(name, 'listing-tools', 'listing tools')
-					const listing = await this.#sessions.listServer(name, caller)
+					const listing = await this.#sessions.listServer(
+						name,
+						caller,
+						account ? { account } : {},
+					)
 					const tools = listing.tools
 					await this.#stores.updateState((state) => {
 						state.schemas.servers[name] = observedSchema(
@@ -381,6 +467,7 @@ function discoveryOptions(intent: Extract<RuntimeIntent, { op: 'addServer' }>) {
 		transport: 'http' as const,
 		url: intent.url,
 		bearer: intent.bearer,
+		account: intent.account,
 	}
 }
 

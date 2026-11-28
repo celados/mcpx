@@ -139,6 +139,13 @@ export class RuntimeCall {
 			.catch(() => {})
 	}
 
+	/** Ends a Call whose work ran elsewhere, such as a rotated attempt. */
+	async complete(result: unknown): Promise<void> {
+		await this.#finish({
+			frame: { requestId: this.id, kind: 'result', result },
+		})
+	}
+
 	async fail(error: RuntimeError): Promise<void> {
 		await this.#finish({
 			frame: { requestId: this.id, kind: 'error', error },

@@ -33,6 +33,46 @@ describe('Runtime Authentication Flow coordinator', () => {
 		expect(callers.flatMap((caller) => caller.frames)).toEqual([])
 	})
 
+	it('never lets a refresh-only caller wait on a browser flow', async () => {
+		const coordinator = new AuthenticationCoordinator()
+		let finish = () => {}
+		const browser = coordinator.join(
+			'oauth:fixture/a',
+			createInMemoryRuntimeCaller('login'),
+			{
+				start: () =>
+					new Promise<void>((resolve) => {
+						finish = resolve
+					}),
+				persist: async () => {},
+			},
+			undefined,
+			'interactive',
+		)
+		expect(coordinator.modeOf('oauth:fixture/a')).toBe('interactive')
+		await expect(
+			coordinator.join(
+				'oauth:fixture/a',
+				createInMemoryRuntimeCaller('rotation'),
+				{ start: async () => {}, persist: async () => {} },
+				undefined,
+				'refresh',
+			),
+		).rejects.toMatchObject({ code: 'reauth-required' })
+		// Another Account is another Credential Identity.
+		await expect(
+			coordinator.join(
+				'oauth:fixture/b',
+				createInMemoryRuntimeCaller('other'),
+				{ start: async () => {}, persist: async () => {} },
+				undefined,
+				'refresh',
+			),
+		).resolves.toEqual({ status: 'completed' })
+		finish()
+		await expect(browser).resolves.toEqual({ status: 'completed' })
+	})
+
 	it('keeps the shared flow alive while one waiter remains', async () => {
 		const coordinator = new AuthenticationCoordinator()
 		const first = createInMemoryRuntimeCaller('first')

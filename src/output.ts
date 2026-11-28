@@ -12,6 +12,8 @@ import { unwrapDaemonOutput } from './daemon-result'
 
 export type McpxContext = {
 	output: 'optimized' | 'raw'
+	/** Tool calls only: the Account for this one Call. */
+	account?: string
 }
 
 type McpContent = Record<string, unknown> & {
@@ -91,22 +93,45 @@ async function formatDaemonOutput(
 	context: McpxContext,
 ): Promise<string[]> {
 	const notifications = value.notifications.map(normalizeNotificationForOutput)
+	const account = value.account
+	// Raw output is the server's, never rewritten with the Account.
 	if (context.output === 'raw' && isStructuredDaemonResult(value.result)) {
 		return [JSON.stringify({ result: value.result, notifications }, null, 2)]
 	}
+	const failed = isMcpToolResult(value.result) && value.result.isError === true
 
-	if (context.output === 'optimized') {
+	if (context.output === 'optimized' && !failed) {
 		// Notifications are only merged when the result is already object-shaped;
 		// arbitrary text stays untouched so existing text consumers are not wrapped.
 		const resultObject = resultAsMergeableObject(value.result)
 		if (resultObject) {
-			return [formatYaml(mergeNotifications(resultObject, notifications))]
+			const merged =
+				notifications.length > 0
+					? mergeNotifications(resultObject, notifications)
+					: { ...resultObject }
+			if (account) merged.$account = account
+			return [formatYaml(merged)]
 		}
 	}
 
+	if (failed && account) {
+		// Which Account failed matters most when a rotated Call fails.
+		const detail = (
+			await formatMcpToolResult(value.result as McpToolResult, context)
+		).join('\n')
+		throw domainError(
+			'MCP_TOOL_ERROR',
+			`[account ${account}] ${detail || 'The MCP tool returned an error.'}`,
+			{ account },
+		)
+	}
+	const lines = await formatOutputLines(value.result, context)
 	return [
-		...(await formatOutputLines(value.result, context)),
+		...lines,
 		...formatNotifications(notifications),
+		...(account && context.output === 'optimized'
+			? [`$account: ${account}`]
+			: []),
 	]
 }
 

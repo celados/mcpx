@@ -3,7 +3,7 @@ import type { RuntimeCaller } from './runtime-caller'
 import { RuntimeOperationError } from './runtime-call'
 
 export type AuthenticationProgress = {
-	phase: 'refreshing-token' | 'awaiting-input' | 'awaiting-browser'
+	phase: 'refreshing-token' | 'awaiting-input' | 'awaiting-browser' | 'notice'
 	message: string
 	url?: string
 }
@@ -29,7 +29,14 @@ type Waiter = {
 	reject: (error: Error) => void
 }
 
+/**
+ * `refresh` flows may only refresh silently; `interactive` ones may open the
+ * browser. A refresh-only caller never waits on an interactive flow.
+ */
+export type AuthenticationMode = 'refresh' | 'interactive'
+
 type ActiveFlow<T> = {
+	mode: AuthenticationMode
 	controller: AbortController
 	waiters: Map<string, Waiter>
 	timer: Timer
@@ -56,6 +63,7 @@ export class AuthenticationCoordinator {
 		caller: RuntimeCaller,
 		flow: AuthenticationFlow<T>,
 		onProgress?: (progress: AuthenticationProgress) => void,
+		mode: AuthenticationMode = 'interactive',
 	): Promise<AuthenticationWaiterOutcome> {
 		if (!this.#accepting) {
 			return Promise.reject(
@@ -63,9 +71,17 @@ export class AuthenticationCoordinator {
 			)
 		}
 		let entry = this.#flows.get(identity) as ActiveFlow<T> | undefined
+		if (entry?.mode === 'interactive' && mode === 'refresh') {
+			return Promise.reject(
+				new RuntimeOperationError(
+					'reauth-required',
+					'A browser sign-in is in progress.',
+				),
+			)
+		}
 		let created = false
 		if (!entry) {
-			entry = this.#createFlow(identity, flow)
+			entry = this.#createFlow(identity, flow, mode)
 			this.#flows.set(identity, entry as ActiveFlow<unknown>)
 			this.#running.add(entry as ActiveFlow<unknown>)
 			created = true
@@ -99,6 +115,11 @@ export class AuthenticationCoordinator {
 		return this.#running.size
 	}
 
+	/** The mode of the flow a caller joining `identity` now would wait on. */
+	modeOf(identity: string): AuthenticationMode | undefined {
+		return this.#flows.get(identity)?.mode
+	}
+
 	async close(): Promise<void> {
 		this.#accepting = false
 		const entries = [...this.#running]
@@ -110,7 +131,11 @@ export class AuthenticationCoordinator {
 		await Promise.all(entries.flatMap((entry) => entry.run ?? []))
 	}
 
-	#createFlow<T>(identity: string, flow: AuthenticationFlow<T>): ActiveFlow<T> {
+	#createFlow<T>(
+		identity: string,
+		flow: AuthenticationFlow<T>,
+		mode: AuthenticationMode,
+	): ActiveFlow<T> {
 		const controller = new AbortController()
 		const timer = setTimeout(() => {
 			controller.abort(
@@ -119,6 +144,7 @@ export class AuthenticationCoordinator {
 		}, this.#timeoutMs)
 		timer.unref()
 		return {
+			mode,
 			controller,
 			waiters: new Map(),
 			timer,

@@ -39,12 +39,12 @@ Set `MCPX_INSTALL_DIR` to choose another install directory.
 Register MCP servers globally:
 
 ```bash
-mcpx @add "{ name: 'posthog', url: 'https://mcp.posthog.com/mcp' }"
-mcpx @add "{ name: 'sentry', url: 'https://mcp.sentry.dev/mcp' }"
-mcpx @add "{ name: 'cf-docs', url: 'https://docs.mcp.cloudflare.com/mcp' }"
-mcpx @add "{ name: 'cf-bindings', url: 'https://bindings.mcp.cloudflare.com/mcp' }"
-mcpx @add "{ name: 'cf-observability', url: 'https://observability.mcp.cloudflare.com/mcp' }"
-mcpx @add "{ name: 'browser', url: 'http://127.0.0.1:9000/mcp' }"
+mcpx @server.add "{ server: 'posthog', url: 'https://mcp.posthog.com/mcp' }"
+mcpx @server.add "{ server: 'sentry', url: 'https://mcp.sentry.dev/mcp' }"
+mcpx @server.add "{ server: 'cf-docs', url: 'https://docs.mcp.cloudflare.com/mcp' }"
+mcpx @server.add "{ server: 'cf-bindings', url: 'https://bindings.mcp.cloudflare.com/mcp' }"
+mcpx @server.add "{ server: 'cf-observability', url: 'https://observability.mcp.cloudflare.com/mcp' }"
+mcpx @server.add "{ server: 'browser', url: 'http://127.0.0.1:9000/mcp' }"
 ```
 
 > [browser-os](https://www.browseros.com/) is an agent-native browser built on
@@ -111,7 +111,7 @@ mcpx @schema                              # one line per server (whole tree when
 mcpx @schema 'posthog.*'                  # one server's tools, with signatures
 mcpx @schema '{posthog,sentry}.*'         # several servers
 mcpx @schema 'sentry.find_*'              # tool names by glob
-mcpx @schema @add                         # an internal mcpx command
+mcpx @schema '@account.*'                 # internal mcpx commands
 mcpx @search edit timeline --in higgsfield  # by intent, when you don't know the name
 ```
 
@@ -134,11 +134,15 @@ mcpx control commands use the `@` namespace so they do not collide with server
 names:
 
 ```bash
-mcpx @add "{ name: '<server>', url: '<mcp-url>' }"
-mcpx @add "{ name: '<server>', url: '<mcp-url>', bearer: 'env:<TOKEN_ENV>' }"
-mcpx @add "{ name: '<server>', transport: 'stdio', command: '<command>', args: ['<arg>'] }"
-mcpx @remove "{ name: '<server>' }"
-mcpx @login "{ name: '<server>' }"
+mcpx @server.add "{ server: '<server>', url: '<mcp-url>' }"
+mcpx @server.add "{ server: '<server>', url: '<mcp-url>', bearer: 'env:<TOKEN_ENV>' }"
+mcpx @server.add "{ server: '<server>', transport: 'stdio', command: '<command>', args: ['<arg>'] }"
+mcpx @server.remove "{ server: '<server>' }"
+mcpx @account.list "{ server: '<server>' }"
+mcpx @account.add "{ server: '<server>', account: '<name>' }"
+mcpx @account.login "{ server: '<server>', account: '<name>' }"
+mcpx @account.select "{ server: '<server>', strategy: 'round-robin' }"
+mcpx @account.remove "{ server: '<server>', account: '<name>' }"
 mcpx @daemon.status
 mcpx @daemon.stop
 mcpx @daemon.server
@@ -148,21 +152,21 @@ mcpx @skill-install
 
 Server names cannot start with `@`.
 
-HTTP is the default transport. Pass bearer credentials as a string or array.
-`env:NAME` reads a token from an environment variable at runtime; literal values
-are accepted but are stored in the registry:
+HTTP is the default transport. Pass bearer credentials as a string, an array,
+or named accounts. `env:NAME` reads a token from an environment variable at
+runtime; literal values are accepted but are stored in the credential store:
 
 ```bash
-mcpx @add "{ name: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: 'env:POSTHOG_TOKEN' }"
-mcpx @add "{ name: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: ['env:POSTHOG_TOKEN_A', 'env:POSTHOG_TOKEN_B'] }"
+mcpx @server.add "{ server: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: 'env:POSTHOG_TOKEN' }"
+mcpx @server.add "{ server: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: { work: 'env:POSTHOG_WORK', personal: 'env:POSTHOG_PERSONAL' } }"
 ```
 
-Multiple bearer credentials use round-robin selection by default. Stdio servers
-are local process registrations with structured `args` and `env`:
+An array of bearer values becomes accounts `1..n` that rotate round-robin.
+Stdio servers are local process registrations with structured `args` and `env`:
 
 ```bash
-mcpx @add '{
-  "name": "open-design",
+mcpx @server.add '{
+  "server": "open-design",
   "transport": "stdio",
   "command": "node",
   "args": ["/path/to/open-design/apps/daemon/dist/cli.js", "mcp"],
@@ -178,26 +182,55 @@ servers warm, and can be inspected or stopped with `mcpx @daemon.status` and
 
 ## Authentication
 
-Bearer auth is configured explicitly in the `@add` input. Prefer `env:NAME`
-references so secrets stay out of the registry. `${NAME}` is also accepted when
-passed through the shell literally.
-When several bearer credentials are registered, mcpx advances a local
-round-robin cursor before each HTTP request.
+Bearer auth is configured explicitly in the `@server.add` input. Prefer
+`env:NAME` references so secrets stay out of the registry. `${NAME}` is also
+accepted when passed through the shell literally.
 
 OAuth follows the MCP authorization spec through the official MCP SDK. A server
 does not need to declare OAuth up front: whenever it answers a request with
 `401` and a `WWW-Authenticate: Bearer resource_metadata=…` challenge, mcpx
 discovers its authorization server from that challenge, authorizes, records
 the server as OAuth, and retries the request. This covers servers whose tools
-are partly anonymous — `@add` lists their tools without credentials, and the
-first call to a protected tool starts sign-in. A `403 insufficient_scope`
-challenge re-authorizes with the additional scope the same way. When `@add`
-itself is challenged, it signs in right away and then lists the tools.
+are partly anonymous — `@server.add` lists their tools without credentials,
+and the first call to a protected tool starts sign-in. A `403 insufficient_scope`
+challenge re-authorizes with the additional scope the same way. When
+`@server.add` itself is challenged, it signs in right away and then lists the
+tools.
 
-To switch accounts, run `mcpx @login "{ name: '<server>' }"`. It opens a new
-browser sign-in (with OIDC `prompt=login`, so the old browser session is not
-reused silently) and replaces the stored grant only once the new sign-in
-succeeds.
+`mcpx @account.login "{ server: '<server>' }"` signs an account in again. It
+opens a new browser sign-in (with OIDC `prompt=login`, so the old browser
+session is not reused silently) and replaces the stored grant only once the new
+sign-in succeeds.
+
+## Accounts
+
+A server can hold several named accounts, each with its own credential
+([ADR 0012](docs/adr/0012-a-server-holds-named-accounts.md)). Its first account
+is `default`. Add another, and choose how calls pick one:
+
+```bash
+mcpx @account.add "{ server: 'higgsfield', account: 'b' }"            # browser sign-in
+mcpx @account.select "{ server: 'higgsfield', strategy: 'round-robin' }" # or 'random'
+mcpx @account.select "{ server: 'sentry', account: 'celados' }"          # pin one
+mcpx @account.list "{ server: 'higgsfield' }"                             # health and selection
+mcpx higgsfield.<tool> '{…}' --context "{ account: 'b' }"                # one call only
+```
+
+- `pinned` (the default) sends every call to the pinned account; the pin is
+  saved and survives restarts.
+- `round-robin` and `random` spread calls over the accounts that are usable.
+  Rotation never opens a browser: an account whose credential cannot be
+  refreshed is skipped and shown as `reauth-required` until it signs in again,
+  and an account that cannot be reached sits out for 30 seconds. A tool's own
+  error (for example "insufficient credits") is not retried on another account,
+  because the request already ran.
+- On a server with more than one account, results and tool errors carry
+  `$account: <name>`; raw output is never rewritten.
+- `@account.remove` refuses the last account (use `@server.remove`) and the
+  pinned one (pin another first).
+
+The selection is global to the user. Agents should use `--context "{ account }"`
+for a per-task choice and change the selection only when the user asks.
 
 For OAuth servers that support dynamic client registration, mcpx registers a
 client automatically for each browser sign-in.
@@ -224,7 +257,7 @@ OAuth credentials repair themselves during ordinary tool calls:
 
 Providers that need a manual OAuth client can only prompt in an interactive
 terminal; without one, the call fails immediately with `reauth-required` and
-`mcpx @login "{ name: '<server>' }"` must be run in a terminal.
+`mcpx @account.login "{ server: '<server>' }"` must be run in a terminal.
 
 Tool calls use a 5 minute request timeout by default. Set
 `MCPX_TOOL_CALL_TIMEOUT_MS` when a remote MCP server legitimately needs longer.

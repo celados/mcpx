@@ -64,6 +64,10 @@ export type AuthorizeOAuthOptions = {
 	 * refresh grant and ask the authorization server to prompt for login again.
 	 */
 	signIn?: boolean
+	/** `false`: refresh silently or fail; never reach the browser. */
+	interactive?: boolean
+	/** The scope a first sign-in asks for, e.g. what sibling Accounts hold. */
+	defaultScope?: string
 	signal: AbortSignal
 	requestManualClient: (
 		request: ManualOAuthClientRequest,
@@ -111,7 +115,8 @@ export async function authorizeOAuth(
 	const scope =
 		challenge?.status === 403
 			? computeScopeUnion(grantedScope, challenge.scope)
-			: (challenge?.scope ?? (signIn ? grantedScope : undefined))
+			: (challenge?.scope ??
+				(signIn ? (grantedScope ?? options.defaultScope) : undefined))
 	const widensScope =
 		challenge?.status === 403 && isStrictScopeSuperset(scope, grantedScope)
 	const base = {
@@ -139,6 +144,7 @@ export async function authorizeOAuth(
 			if ((await auth(provider, base)) === 'AUTHORIZED') return
 		} catch (error) {
 			if (signal.aborted) throw signal.reason ?? error
+			if (options.interactive === false) throw new InteractionRequired()
 			// A revoked grant is repaired by a fresh authorization, not by asking the
 			// user to remove and re-add the server.
 			options.report({
@@ -150,6 +156,8 @@ export async function authorizeOAuth(
 			})
 		}
 	}
+
+	if (options.interactive === false) throw new InteractionRequired()
 
 	const state = randomBytes(24).toString('base64url')
 	const callback = await OAuthCallback.start(state, signal)
@@ -177,7 +185,7 @@ export async function authorizeOAuth(
 	}
 }
 
-class InteractionRequired extends Error {
+export class InteractionRequired extends Error {
 	constructor() {
 		super('OAuth authorization requires the browser.')
 		this.name = 'InteractionRequired'
