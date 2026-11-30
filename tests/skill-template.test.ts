@@ -63,7 +63,7 @@ describe('mcpx skill template', () => {
 		)
 		expect(content).toContain("mcpx @schema '{posthog,sentry}.*'")
 		expect(content).toContain("`'posthog.{tool-a,tool-b}'`")
-		expect(content).toContain('mcpx @search <keywords> --in posthog')
+		expect(content).toContain('mcpx @search <pattern…> --in posthog')
 		expect(content).toContain("mcpx <server>.<tool> '<object>'")
 		expect(content).toContain('mcpx <server>.<tool> @payload.yaml')
 		expect(content).toContain("mcpx <server>.<tool> - <<'EOF'")

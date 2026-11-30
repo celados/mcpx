@@ -85,8 +85,8 @@ A selector is the call path itself; quote any with \`*\` or \`{\`:
 - \`'${first}.{tool-a,tool-b}'\` shows a shortlist
 - \`'${first}.*keyword*'\` matches tool names by glob
 
-Don't know the tool name? Search by intent:
-\`mcpx @search <keywords> --in ${first}\`.
+Don't know the tool name? Search by regex (every pattern matches):
+\`mcpx @search <pattern…> --in ${first}\`.
 
 Follow the schema's \`status:\` line: if it says fully shown, call the tool
 directly; otherwise run the \`next:\` it gives or a narrower selector.

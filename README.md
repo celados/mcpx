@@ -112,7 +112,7 @@ mcpx @schema 'posthog.*'                  # one server's tools, with signatures
 mcpx @schema '{posthog,sentry}.*'         # several servers
 mcpx @schema 'sentry.find_*'              # tool names by glob
 mcpx @schema '@account.*'                 # internal mcpx commands
-mcpx @search edit timeline --in higgsfield  # by intent, when you don't know the name
+mcpx @search 'edit|trim' timeline --in higgsfield  # by regex (every pattern matches)
 ```
 
 mcpx caches discovered tool schemas so commands and `@schema` answer without

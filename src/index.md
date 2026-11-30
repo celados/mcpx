@@ -2,7 +2,7 @@
 
 Acts as the user's global MCP registry (`~/.agents/mcpx/state-v2/`): every registered server (PostHog, Sentry, Cloudflare, ...) is mounted as a command group `<server>`, and each MCP tool is `<server>.<tool>`.
 
-The surface depends on the registry, so read only the slice you need. A selector is the call path itself; quote any with `*` or `{`: a server's tools with `mcpx @schema '<server>.*'`, one tool with `mcpx @schema <server>.<tool>`, a shortlist with `mcpx @schema '<server>.{a,b,c}'`, names by glob with `'<server>.*keyword*'`. Bare `mcpx @schema` lists the servers, one line each. Don't know the tool name: `mcpx @search <keywords> [--in <server>]`. Deeper material: `mcpx @skill references/<file>`.
+The surface depends on the registry, so read only the slice you need. A selector is the call path itself; quote any with `*` or `{`: a server's tools with `mcpx @schema '<server>.*'`, one tool with `mcpx @schema <server>.<tool>`, a shortlist with `mcpx @schema '<server>.{a,b,c}'`, names by glob with `'<server>.*keyword*'`. Bare `mcpx @schema` lists the servers, one line each. Don't know the tool name: `mcpx @search <pattern…> [--in <server>]` (regex; every pattern matches). Deeper material: `mcpx @skill references/<file>`.
 
 ## Everywhere
 
@@ -11,7 +11,7 @@ The surface depends on the registry, so read only the slice you need. A selector
 
 ## Approaching a server — `'<server>.*'`
 
-1. Pick the likely server from the request and run `mcpx @schema '<server>.*'`, or `mcpx @search <keywords> --in <server>` when the request names an intent rather than a tool.
+1. Pick the likely server from the request and run `mcpx @schema '<server>.*'`, or `mcpx @search <pattern…> --in <server>` (regex; e.g. `'issue|bug'`) when the request names an intent rather than a tool.
 2. Follow the schema's `status:` line: if it says fully shown, call the tool; if only an outline, run its `next:` or narrow to the candidate tools with `'<server>.{a,b}'`.
 
 ## Calling a tool — `<server>.<tool>`
