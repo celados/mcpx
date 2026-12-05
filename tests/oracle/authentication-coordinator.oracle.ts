@@ -1571,7 +1571,10 @@ oracleProperty<InputFailoverHistory, InputFailoverExpected>({
 type GrantFenceScenario = {
 	initialAuth: 'none' | 'oauth'
 	launchReplacement: boolean
-	/** Controls interleaving between cancelled flow's late grants.update and replacement flow. */
+	/** When true, flow 1 queues grants.update() BEFORE its final waiter disconnects (TOCTOU window). */
+	queueWriteBeforeDisconnect: boolean
+	/** Controls whether cancelled write or replacement write starts first. */
+	cancelledStartsFirst: boolean
 	choices: number[]
 }
 
@@ -1583,7 +1586,10 @@ interface GrantFenceExpected {
 	cancelledWriteRejected: boolean
 }
 
-function makeInMemoryStores(initialAuth: 'none' | 'oauth'): {
+function makeInMemoryStores(
+	initialAuth: 'none' | 'oauth',
+	holdFirstUpdate?: Promise<void>,
+): {
 	stores: RuntimeStores
 	getState: () => RuntimeState
 } {
@@ -1615,7 +1621,7 @@ function makeInMemoryStores(initialAuth: 'none' | 'oauth'): {
 		schemas: { version: 1, servers: {} },
 	}
 
-	let queue: Promise<void> = Promise.resolve()
+	let queue: Promise<void> = holdFirstUpdate ?? Promise.resolve()
 	const stores: RuntimeStores = {
 		registry: { read: async () => structuredClone(state.registry) },
 		credentials: { read: async () => structuredClone(state.credentials) },
@@ -1645,6 +1651,8 @@ function makeInMemoryStores(initialAuth: 'none' | 'oauth'): {
 const grantFenceArb: fc.Arbitrary<GrantFenceScenario> = fc.record({
 	initialAuth: fc.constantFrom<'none' | 'oauth'>('none', 'oauth'),
 	launchReplacement: fc.boolean(),
+	queueWriteBeforeDisconnect: fc.boolean(),
+	cancelledStartsFirst: fc.boolean(),
 	choices: fc.array(fc.integer({ min: 0, max: 3 }), {
 		minLength: 2,
 		maxLength: 6,
@@ -1658,7 +1666,20 @@ const grantFenceConstructed: ConstructedHistory<GrantFenceScenario>[] = [
 		build: () => ({
 			initialAuth: 'none',
 			launchReplacement: false,
+			queueWriteBeforeDisconnect: false,
+			cancelledStartsFirst: true,
 			choices: [0, 1, 0, 1],
+		}),
+	},
+	{
+		name: 'queued-write-before-disconnect-aborted-inside-transaction',
+		enters: ['queued-before-disconnect', 'none-unchanged'],
+		build: () => ({
+			initialAuth: 'none',
+			launchReplacement: false,
+			queueWriteBeforeDisconnect: true,
+			cancelledStartsFirst: true,
+			choices: [0, 0],
 		}),
 	},
 	{
@@ -1667,6 +1688,8 @@ const grantFenceConstructed: ConstructedHistory<GrantFenceScenario>[] = [
 		build: () => ({
 			initialAuth: 'oauth',
 			launchReplacement: true,
+			queueWriteBeforeDisconnect: false,
+			cancelledStartsFirst: false,
 			choices: [1, 0, 1, 0],
 		}),
 	},
@@ -1699,7 +1722,11 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 		arbitrary: grantFenceArb,
 		runs: 60,
 		fixedSeeds: [42, 1337],
-		states: ['none-unchanged', 'replacement-preserved'],
+		states: [
+			'none-unchanged',
+			'queued-before-disconnect',
+			'replacement-preserved',
+		],
 		constructed: grantFenceConstructed,
 	},
 	model: (h) => ({
@@ -1714,6 +1741,9 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 		if (h.initialAuth === 'none' && !h.launchReplacement) {
 			states.push('none-unchanged')
 		}
+		if (h.queueWriteBeforeDisconnect) {
+			states.push('queued-before-disconnect')
+		}
 		if (h.launchReplacement) {
 			states.push('replacement-preserved')
 		}
@@ -1721,7 +1751,13 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 	},
 	driver: async (h, observe) => {
 		const scheduler = scheduleFrom(h.choices)
-		const { stores, getState } = makeInMemoryStores(h.initialAuth)
+		let releaseStoreGate!: () => void
+		const storeGate = h.queueWriteBeforeDisconnect
+			? new Promise<void>((resolve) => {
+					releaseStoreGate = resolve
+				})
+			: undefined
+		const { stores, getState } = makeInMemoryStores(h.initialAuth, storeGate)
 		let callCount = 0
 		let cancelledWriteRejected = false
 		let releaseFirstGate!: () => void
@@ -1733,15 +1769,30 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 			firstAuthorizerEntered = resolve
 		})
 
+		let runCancelledWrite: (() => Promise<void>) | undefined
+		let runReplacementWrite: (() => Promise<void>) | undefined
+
 		const auth = new RuntimeAuthentication(stores, {
 			authorizeOAuth: async ({ grants }) => {
 				const seq = ++callCount
 				if (seq === 1) {
+					if (h.queueWriteBeforeDisconnect) {
+						// Queue grants.update() BEFORE the caller disconnects; the store
+						// lock holds it until after disconnect so the fence must run
+						// inside stores.updateState().
+						const queued = grants
+							.update(() => makeTokenGrant('stale-cancelled-token'))
+							.catch(() => {
+								cancelledWriteRejected = true
+							})
+						firstAuthorizerEntered()
+						await queued
+						return
+					}
 					firstAuthorizerEntered()
 					await firstGate
-					// Simulate a late grant write arriving after the flow was aborted.
-					await scheduler.schedule(
-						Promise.resolve().then(async () => {
+					await new Promise<void>((resolve) => {
+						runCancelledWrite = async () => {
 							try {
 								await grants.update(() =>
 									makeTokenGrant('stale-cancelled-token'),
@@ -1749,19 +1800,21 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 							} catch {
 								cancelledWriteRejected = true
 							}
-						}),
-						'cancelled write',
-						'cancelled',
-					)
+							resolve()
+						}
+					})
 					return
 				}
-				await scheduler.schedule(
-					Promise.resolve().then(async () => {
+				if (h.queueWriteBeforeDisconnect) {
+					await grants.update(() => makeTokenGrant('replacement-token'))
+					return
+				}
+				await new Promise<void>((resolve) => {
+					runReplacementWrite = async () => {
 						await grants.update(() => makeTokenGrant('replacement-token'))
-					}),
-					'replacement write',
-					'replacement',
-				)
+						resolve()
+					}
+				})
 			},
 		})
 
@@ -1811,9 +1864,51 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 				})
 			}
 
-			// Now allow the cancelled flow's late grant write to race with any replacement flow.
-			releaseFirstGate()
-			await scheduler.waitIdle()
+			if (h.queueWriteBeforeDisconnect) {
+				releaseStoreGate?.()
+			} else {
+				releaseFirstGate()
+				// Let both authorizers reach their write handoff point.
+				for (let i = 0; i < 6; i += 1) await Promise.resolve()
+				// Schedule write start order explicitly via scheduleFrom.
+				const order = h.cancelledStartsFirst
+					? [
+							{
+								label: 'cancelled write',
+								queue: 'cancelled',
+								fn: runCancelledWrite,
+							},
+							{
+								label: 'replacement write',
+								queue: 'replacement',
+								fn: runReplacementWrite,
+							},
+						]
+					: [
+							{
+								label: 'replacement write',
+								queue: 'replacement',
+								fn: runReplacementWrite,
+							},
+							{
+								label: 'cancelled write',
+								queue: 'cancelled',
+								fn: runCancelledWrite,
+							},
+						]
+				for (const item of order) {
+					if (item.fn) {
+						const fn = item.fn
+						void scheduler.schedule(
+							Promise.resolve().then(() => fn()),
+							item.label,
+							item.queue,
+						)
+					}
+				}
+				await scheduler.waitIdle()
+			}
+
 			const replacementOutcome = replacementPromise
 				? await replacementPromise
 				: 'none'
@@ -1839,6 +1934,7 @@ oracleProperty<GrantFenceScenario, GrantFenceExpected>({
 		} catch (error) {
 			observe('error', error instanceof Error ? error.message : String(error))
 		} finally {
+			releaseStoreGate?.()
 			releaseFirstGate()
 			await auth.close().catch(() => {})
 		}

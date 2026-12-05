@@ -285,8 +285,8 @@ export class RuntimeAuthentication {
 	#grantStore(
 		serverName: string,
 		account: string,
-		create = false,
-		signal?: AbortSignal,
+		create: boolean | undefined,
+		signal: AbortSignal,
 	): OAuthGrantStore {
 		return {
 			read: async () =>
@@ -297,15 +297,7 @@ export class RuntimeAuthentication {
 				),
 			update: (change) =>
 				this.#stores.updateState((state) => {
-					if (signal?.aborted) {
-						throw (
-							signal.reason ??
-							new RuntimeOperationError(
-								'cancelled',
-								'Authentication Flow was cancelled.',
-							)
-						)
-					}
+					if (signal.aborted) throw signal.reason
 					const next = change(
 						readOAuthGrant(state.credentials, serverName, account),
 					)

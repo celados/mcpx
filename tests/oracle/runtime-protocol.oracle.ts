@@ -77,6 +77,9 @@ interface SymbolicIntentSpec {
 	op: ValidOp
 	includeOptionals: boolean
 	includeAccount: boolean
+	includeUrl: boolean
+	includeBearer: boolean
+	nonEmptyServerNames: boolean
 	notificationMode: 'omitted' | 'buffer' | 'discard'
 	strategy: 'omitted' | 'pinned' | 'round-robin' | 'random'
 	transport: 'http' | 'stdio'
@@ -124,30 +127,34 @@ function buildValidIntent(spec: SymbolicIntentSpec): Record<string, unknown> {
 			}
 			return frame
 		}
-		case 'addServer':
-			return spec.includeOptionals
-				? {
-						...base,
-						serverName: 'srv',
-						transport: spec.transport,
-						url: 'https://example.com/mcp',
-						bearer: spec.bearerAsRecord ? { work: 'tok' } : ['tok'],
-						...(spec.includeAccount ? { account: 'work' } : {}),
-						command: 'node',
-						args: ['server.js'],
-						env: { KEY: 'val' },
-					}
-				: {
-						...base,
-						serverName: 'srv',
-						transport: spec.transport,
-					}
+		case 'addServer': {
+			const frame: Record<string, unknown> = {
+				...base,
+				serverName: 'srv',
+				transport: spec.transport,
+			}
+			if (spec.includeUrl) frame.url = 'https://example.com/mcp'
+			if (spec.includeBearer) {
+				frame.bearer = spec.bearerAsRecord ? { work: 'tok' } : ['tok']
+			}
+			if (spec.includeAccount) frame.account = 'work'
+			if (spec.includeOptionals) {
+				frame.command = 'node'
+				frame.args = ['server.js']
+				frame.env = { KEY: 'val' }
+			}
+			return frame
+		}
 		case 'removeServers':
-			return { ...base, serverNames: ['srv'] }
-		case 'syncSchemas':
-			return spec.includeAccount
-				? { ...base, serverNames: ['srv'], account: 'work' }
-				: { ...base, serverNames: [] }
+			return { ...base, serverNames: spec.nonEmptyServerNames ? ['srv'] : [] }
+		case 'syncSchemas': {
+			const frame: Record<string, unknown> = {
+				...base,
+				serverNames: spec.nonEmptyServerNames ? ['srv'] : [],
+			}
+			if (spec.includeAccount) frame.account = 'work'
+			return frame
+		}
 		case 'listAccounts':
 			return spec.includeOptionals ? { ...base, serverName: 'srv' } : base
 		case 'addAccount':
@@ -282,6 +289,9 @@ function materializeConnectionStep(step: ConnectionStep): unknown {
 				op: step.op,
 				includeOptionals: false,
 				includeAccount: step.includeAccount,
+				includeUrl: false,
+				includeBearer: false,
+				nonEmptyServerNames: true,
 				notificationMode: 'omitted',
 				strategy: 'omitted',
 				transport: 'http',
@@ -293,6 +303,9 @@ function materializeConnectionStep(step: ConnectionStep): unknown {
 				op: 'call',
 				includeOptionals: false,
 				includeAccount: false,
+				includeUrl: false,
+				includeBearer: false,
+				nonEmptyServerNames: false,
 				notificationMode: 'omitted',
 				strategy: 'omitted',
 				transport: 'http',
@@ -366,6 +379,9 @@ function modelConnectionSteps(steps: readonly ConnectionStep[]): {
 					op: step.op,
 					includeOptionals: false,
 					includeAccount: step.includeAccount,
+					includeUrl: false,
+					includeBearer: false,
+					nonEmptyServerNames: true,
 					notificationMode: 'omitted',
 					strategy: 'omitted',
 					transport: 'http',
@@ -571,6 +587,9 @@ const intentSpecArb: fc.Arbitrary<SymbolicIntentSpec> = fc.record({
 	op: validOpArb,
 	includeOptionals: fc.boolean(),
 	includeAccount: fc.boolean(),
+	includeUrl: fc.boolean(),
+	includeBearer: fc.boolean(),
+	nonEmptyServerNames: fc.boolean(),
 	notificationMode: fc.constantFrom<'omitted' | 'buffer' | 'discard'>(
 		'omitted',
 		'buffer',
@@ -605,6 +624,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'call',
 			includeOptionals: true,
 			includeAccount: true,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: false,
 			notificationMode: 'buffer',
 			strategy: 'omitted',
 			transport: 'http',
@@ -619,7 +641,44 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'call',
 			includeOptionals: false,
 			includeAccount: false,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: false,
 			notificationMode: 'discard',
+			strategy: 'omitted',
+			transport: 'http',
+			bearerAsRecord: false,
+			defect: 'none',
+		}),
+	},
+	{
+		name: 'valid-http-addServer-url-only',
+		enters: ['accepted', 'addServer-url-only'],
+		build: () => ({
+			op: 'addServer',
+			includeOptionals: false,
+			includeAccount: false,
+			includeUrl: true,
+			includeBearer: false,
+			nonEmptyServerNames: false,
+			notificationMode: 'omitted',
+			strategy: 'omitted',
+			transport: 'http',
+			bearerAsRecord: false,
+			defect: 'none',
+		}),
+	},
+	{
+		name: 'valid-syncSchemas-nonempty-without-account',
+		enters: ['accepted', 'syncSchemas-nonempty-no-account'],
+		build: () => ({
+			op: 'syncSchemas',
+			includeOptionals: false,
+			includeAccount: false,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: true,
+			notificationMode: 'omitted',
 			strategy: 'omitted',
 			transport: 'http',
 			bearerAsRecord: false,
@@ -633,6 +692,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'addServer',
 			includeOptionals: true,
 			includeAccount: true,
+			includeUrl: true,
+			includeBearer: true,
+			nonEmptyServerNames: false,
 			notificationMode: 'omitted',
 			strategy: 'omitted',
 			transport: 'http',
@@ -647,6 +709,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'addServer',
 			includeOptionals: true,
 			includeAccount: false,
+			includeUrl: true,
+			includeBearer: true,
+			nonEmptyServerNames: false,
 			notificationMode: 'omitted',
 			strategy: 'omitted',
 			transport: 'stdio',
@@ -661,6 +726,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'selectAccount',
 			includeOptionals: false,
 			includeAccount: true,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: false,
 			notificationMode: 'omitted',
 			strategy: 'pinned',
 			transport: 'http',
@@ -675,6 +743,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'removeServers',
 			includeOptionals: false,
 			includeAccount: false,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: true,
 			notificationMode: 'omitted',
 			strategy: 'omitted',
 			transport: 'http',
@@ -689,6 +760,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'status',
 			includeOptionals: false,
 			includeAccount: false,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: false,
 			notificationMode: 'omitted',
 			strategy: 'omitted',
 			transport: 'http',
@@ -703,6 +777,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'call',
 			includeOptionals: false,
 			includeAccount: false,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: false,
 			notificationMode: 'omitted',
 			strategy: 'omitted',
 			transport: 'http',
@@ -717,6 +794,9 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 			op: 'selectAccount',
 			includeOptionals: true,
 			includeAccount: true,
+			includeUrl: false,
+			includeBearer: false,
+			nonEmptyServerNames: false,
 			notificationMode: 'omitted',
 			strategy: 'round-robin',
 			transport: 'http',
@@ -750,6 +830,8 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 			'with-optionals',
 			'call-buffer-mode',
 			'call-discard-mode',
+			'addServer-url-only',
+			'syncSchemas-nonempty-no-account',
 			'select-strategy-pinned',
 			'bearer-record',
 			'rejected-extra-key',
@@ -773,12 +855,28 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 			if (spec.op === 'call' && spec.notificationMode === 'discard') {
 				states.push('call-discard-mode')
 			}
+			if (
+				spec.op === 'addServer' &&
+				spec.transport === 'http' &&
+				spec.includeUrl &&
+				!spec.includeBearer &&
+				!spec.includeOptionals
+			) {
+				states.push('addServer-url-only')
+			}
+			if (
+				spec.op === 'syncSchemas' &&
+				spec.nonEmptyServerNames &&
+				!spec.includeAccount
+			) {
+				states.push('syncSchemas-nonempty-no-account')
+			}
 			if (spec.op === 'selectAccount' && spec.strategy === 'pinned') {
 				states.push('select-strategy-pinned')
 			}
 			if (
 				spec.op === 'addServer' &&
-				spec.includeOptionals &&
+				spec.includeBearer &&
 				spec.bearerAsRecord
 			) {
 				states.push('bearer-record')
