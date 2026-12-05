@@ -163,7 +163,12 @@ export class RuntimeAuthentication {
 					await this.#authorizeOAuth({
 						serverName,
 						serverUrl: new URL(server.url),
-						grants: this.#grantStore(serverName, account, options.create),
+						grants: this.#grantStore(
+							serverName,
+							account,
+							options.create,
+							signal,
+						),
 						challenge,
 						signIn,
 						interactive: mode === 'interactive',
@@ -281,6 +286,7 @@ export class RuntimeAuthentication {
 		serverName: string,
 		account: string,
 		create = false,
+		signal?: AbortSignal,
 	): OAuthGrantStore {
 		return {
 			read: async () =>
@@ -291,6 +297,15 @@ export class RuntimeAuthentication {
 				),
 			update: (change) =>
 				this.#stores.updateState((state) => {
+					if (signal?.aborted) {
+						throw (
+							signal.reason ??
+							new RuntimeOperationError(
+								'cancelled',
+								'Authentication Flow was cancelled.',
+							)
+						)
+					}
 					const next = change(
 						readOAuthGrant(state.credentials, serverName, account),
 					)

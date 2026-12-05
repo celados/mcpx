@@ -45,6 +45,7 @@ import {
 	differs,
 	oracleProperty,
 	pass,
+	scheduleFrom,
 	useOracleClock,
 	violation,
 	withinTurns,
@@ -54,7 +55,9 @@ import {
 import fc from 'fast-check'
 import { vi } from 'vitest'
 
+import type { OAuthGrant } from '../../src/oauth'
 import type { RuntimeCaller } from '../../src/runtime-caller'
+import type { RuntimeState, RuntimeStores } from '../../src/runtime-stores'
 
 import {
 	AuthenticationCoordinator,
@@ -62,6 +65,7 @@ import {
 	type AuthenticationProgress,
 	type AuthenticationWaiterOutcome,
 } from '../../src/authentication-coordinator'
+import { RuntimeAuthentication } from '../../src/runtime-authentication'
 import { RuntimeOperationError } from '../../src/runtime-call'
 
 // ---------------------------------------------------------------------------
@@ -121,6 +125,8 @@ interface ModelFlow {
 interface ModelSummary {
 	stepActiveFlows: number[]
 	stepModes: Record<IdentityId, AuthenticationMode | undefined>[]
+	stepSettledWaiters: Record<string, WaiterSettlement>[]
+	stepAbortedFlows: number[]
 	waiterOutcomes: Record<string, WaiterSettlement>
 	waiterProgress: Record<string, string[]>
 	persistedFlowCount: number
@@ -147,9 +153,12 @@ function modelCoordinator(h: CoordinatorHistory): ModelSummary {
 
 	const stepActiveFlows: number[] = []
 	const stepModes: Record<IdentityId, AuthenticationMode | undefined>[] = []
+	const stepSettledWaiters: Record<string, WaiterSettlement>[] = []
+	const stepAbortedFlows: number[] = []
 
 	let startedFlowCount = 0
 	let persistedFlowCount = 0
+	let totalAbortedFlows = 0
 
 	const finishFlow = (flow: ModelFlow, outcome: WaiterSettlement): void => {
 		if (flow.finished) return
@@ -172,6 +181,7 @@ function modelCoordinator(h: CoordinatorHistory): ModelSummary {
 	): void => {
 		if (flow.aborted) return
 		flow.aborted = true
+		totalAbortedFlows += 1
 		flow.abortReason = reason
 		if (!flow.ignoreAbortOnStart) {
 			finishFlow(flow, { status: 'error', code: reason, hasMessage: true })
@@ -184,6 +194,8 @@ function modelCoordinator(h: CoordinatorHistory): ModelSummary {
 			idA: activeByIdentity.get('idA')?.mode,
 			idB: activeByIdentity.get('idB')?.mode,
 		})
+		stepSettledWaiters.push({ ...waiterOutcomes })
+		stepAbortedFlows.push(totalAbortedFlows)
 	}
 
 	for (const action of h.actions) {
@@ -347,7 +359,10 @@ function modelCoordinator(h: CoordinatorHistory): ModelSummary {
 			case 'close': {
 				accepting = false
 				for (const flow of [...runningFlows]) {
-					flow.aborted = true
+					if (!flow.aborted) {
+						flow.aborted = true
+						totalAbortedFlows += 1
+					}
 					flow.abortReason = flow.abortReason ?? 'cancelled'
 					finishFlow(flow, {
 						status: 'error',
@@ -364,7 +379,10 @@ function modelCoordinator(h: CoordinatorHistory): ModelSummary {
 	// Teardown closes the coordinator at the end of every history.
 	accepting = false
 	for (const flow of [...runningFlows]) {
-		flow.aborted = true
+		if (!flow.aborted) {
+			flow.aborted = true
+			totalAbortedFlows += 1
+		}
 		flow.abortReason = flow.abortReason ?? 'cancelled'
 		finishFlow(flow, {
 			status: 'error',
@@ -376,6 +394,8 @@ function modelCoordinator(h: CoordinatorHistory): ModelSummary {
 	return {
 		stepActiveFlows,
 		stepModes,
+		stepSettledWaiters,
+		stepAbortedFlows,
 		waiterOutcomes,
 		waiterProgress,
 		persistedFlowCount,
@@ -839,10 +859,14 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 
 		const stepActiveFlows: number[] = []
 		const stepModes: Record<IdentityId, AuthenticationMode | undefined>[] = []
+		const stepSettledWaiters: Record<string, WaiterSettlement>[] = []
+		const stepAbortedFlows: number[] = []
+		const liveSettledWaiters: Record<string, WaiterSettlement> = {}
 
 		let nextWaiterSeq = 0
 		let startedFlowCount = 0
 		let persistedFlowCount = 0
+		let totalAbortedFlows = 0
 		let closeWaitedForAbortedFlow = true
 
 		const flushMicrotasks = async (): Promise<void> => {
@@ -858,6 +882,8 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 				idA: coordinator.modeOf('idA'),
 				idB: coordinator.modeOf('idB'),
 			})
+			stepSettledWaiters.push({ ...liveSettledWaiters })
+			stepAbortedFlows.push(totalAbortedFlows)
 		}
 
 		const releaseAllLingering = (): void => {
@@ -933,6 +959,7 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 											settled: false,
 										}
 										const onAbort = () => {
+											totalAbortedFlows += 1
 											if (handle.ignoreAbortOnStart) return
 											const reason =
 												signal.reason instanceof Error
@@ -940,11 +967,12 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 													: new Error('aborted')
 											handle.reject(reason)
 										}
-										if (signal.aborted && !handle.ignoreAbortOnStart) {
+										if (signal.aborted) {
 											onAbort()
-											return
+											if (!handle.ignoreAbortOnStart) return
+										} else {
+											signal.addEventListener('abort', onAbort, { once: true })
 										}
-										signal.addEventListener('abort', onAbort, { once: true })
 										liveFlows.push(handle)
 									})
 								},
@@ -967,7 +995,17 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 							observe('error', 'join did not return a Promise')
 							return
 						}
-						rawJoin.catch(() => {})
+						rawJoin.then(
+							(value) => {
+								liveSettledWaiters[wid] = value
+							},
+							(reason: unknown) => {
+								liveSettledWaiters[wid] = normalizeSettlement({
+									status: 'rejected',
+									reason,
+								})
+							},
+						)
 						waiterPromises.set(wid, rawJoin)
 						if (!action.preDisconnected && disconnectListener) {
 							waiterOrder.push(wid)
@@ -1136,6 +1174,8 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 			observe('summary', {
 				stepActiveFlows,
 				stepModes,
+				stepSettledWaiters,
+				stepAbortedFlows,
 				waiterOutcomes,
 				waiterProgress,
 				persistedFlowCount,
@@ -1238,6 +1278,26 @@ oracleProperty<CoordinatorHistory, ModelSummary>({
 					return {
 						...o,
 						value: { ...s, persistedFlowCount: s.persistedFlowCount + 1 },
+					}
+				}),
+		},
+		{
+			name: 'delays-disconnect-settlement-until-flow-ends',
+			law: 'single-flight lifecycle',
+			difference: 'diverged from single-flight lifecycle contract',
+			history: { constructed: 'partial-and-final-disconnect-restarts' },
+			corrupt: (trace) =>
+				trace.map((o) => {
+					if (o.checkpoint !== 'summary') return o
+					const s = o.value as ModelSummary
+					return {
+						...o,
+						value: {
+							...s,
+							stepSettledWaiters: s.stepSettledWaiters.map((step, i) =>
+								i === 2 ? {} : step,
+							),
+						},
 					}
 				}),
 		},
@@ -1497,6 +1557,332 @@ oracleProperty<InputFailoverHistory, InputFailoverExpected>({
 					return {
 						...o,
 						value: { ...v, persistedValue: undefined, promptedWaiters: [0] },
+					}
+				}),
+		},
+	],
+})
+
+// ---------------------------------------------------------------------------
+// Property 3: Real RuntimeAuthentication grant-write cancellation fence
+// (ORC-014 receiving witness across AuthenticationCoordinator -> RuntimeAuthentication)
+// ---------------------------------------------------------------------------
+
+type GrantFenceScenario = {
+	initialAuth: 'none' | 'oauth'
+	launchReplacement: boolean
+	/** Controls interleaving between cancelled flow's late grants.update and replacement flow. */
+	choices: number[]
+}
+
+interface GrantFenceExpected {
+	firstOutcome: 'disconnected'
+	replacementOutcome: 'ready' | 'disconnected' | 'none'
+	finalAuthKind: 'none' | 'oauth'
+	storedAccessToken: string | undefined
+	cancelledWriteRejected: boolean
+}
+
+function makeInMemoryStores(initialAuth: 'none' | 'oauth'): {
+	stores: RuntimeStores
+	getState: () => RuntimeState
+} {
+	const state: RuntimeState = {
+		registry: {
+			version: 3,
+			servers: {
+				srv: {
+					transport: 'http',
+					url: 'https://mcp.example.com',
+					auth:
+						initialAuth === 'none'
+							? { kind: 'none' }
+							: {
+									kind: 'oauth',
+									accounts: ['default'],
+									selection: { strategy: 'pinned', account: 'default' },
+								},
+				},
+			},
+		},
+		credentials: {
+			version: 4,
+			oauth: {},
+			bearer: {},
+			headers: {},
+			stdioEnv: {},
+		},
+		schemas: { version: 1, servers: {} },
+	}
+
+	let queue: Promise<void> = Promise.resolve()
+	const stores: RuntimeStores = {
+		registry: { read: async () => structuredClone(state.registry) },
+		credentials: { read: async () => structuredClone(state.credentials) },
+		schemas: { read: async () => structuredClone(state.schemas) },
+		readState: async () => structuredClone(state),
+		updateState: async <T>(
+			update: (s: RuntimeState) => T | Promise<T>,
+		): Promise<T> => {
+			let result!: T
+			const next = queue.then(async () => {
+				result = await update(state)
+			})
+			queue = next.then(
+				() => {},
+				() => {},
+			)
+			await next
+			return result
+		},
+		readSnapshot: async () => ({ version: 2, servers: {} }),
+		upsertServer: async () => {},
+		removeServers: async () => [],
+	}
+	return { stores, getState: () => state }
+}
+
+const grantFenceArb: fc.Arbitrary<GrantFenceScenario> = fc.record({
+	initialAuth: fc.constantFrom<'none' | 'oauth'>('none', 'oauth'),
+	launchReplacement: fc.boolean(),
+	choices: fc.array(fc.integer({ min: 0, max: 3 }), {
+		minLength: 2,
+		maxLength: 6,
+	}),
+})
+
+const grantFenceConstructed: ConstructedHistory<GrantFenceScenario>[] = [
+	{
+		name: 'cancelled-flow-must-not-promote-none-server-to-oauth',
+		enters: ['none-unchanged'],
+		build: () => ({
+			initialAuth: 'none',
+			launchReplacement: false,
+			choices: [0, 1, 0, 1],
+		}),
+	},
+	{
+		name: 'cancelled-flow-must-not-overwrite-replacement-grant',
+		enters: ['replacement-preserved'],
+		build: () => ({
+			initialAuth: 'oauth',
+			launchReplacement: true,
+			choices: [1, 0, 1, 0],
+		}),
+	},
+]
+
+function makeTokenGrant(accessToken: string): OAuthGrant {
+	return {
+		tokens: {
+			value: {
+				access_token: accessToken,
+				token_type: 'Bearer',
+			},
+			expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+		},
+	}
+}
+
+oracleProperty<GrantFenceScenario, GrantFenceExpected>({
+	id: 'runtime-authentication.aborted-grant-write-fence',
+	owns: ['src/runtime-authentication.ts#RuntimeAuthentication.authorize'],
+	law: {
+		statement:
+			'When the final caller disconnects from a RuntimeAuthentication OAuth flow, any late grants.update() from that aborted flow MUST be rejected without mutating stored credentials or promoting a none-auth server to oauth, and MUST NOT overwrite credentials written by a subsequent replacement flow regardless of interleaving.',
+		authority:
+			'docs/adr/0004-single-flight-authentication-per-credential-identity.md & docs/adr/0009-a-challenge-is-the-oauth-discovery-entry.md',
+		limits:
+			'Exercises real RuntimeAuthentication and in-memory RuntimeStores with a controlled authorizeOAuth stub and scheduleFrom interleaving.',
+	},
+	histories: {
+		arbitrary: grantFenceArb,
+		runs: 60,
+		fixedSeeds: [42, 1337],
+		states: ['none-unchanged', 'replacement-preserved'],
+		constructed: grantFenceConstructed,
+	},
+	model: (h) => ({
+		firstOutcome: 'disconnected',
+		replacementOutcome: h.launchReplacement ? 'ready' : 'none',
+		finalAuthKind: h.launchReplacement ? 'oauth' : h.initialAuth,
+		storedAccessToken: h.launchReplacement ? 'replacement-token' : undefined,
+		cancelledWriteRejected: true,
+	}),
+	reached: (h) => {
+		const states: string[] = []
+		if (h.initialAuth === 'none' && !h.launchReplacement) {
+			states.push('none-unchanged')
+		}
+		if (h.launchReplacement) {
+			states.push('replacement-preserved')
+		}
+		return states
+	},
+	driver: async (h, observe) => {
+		const scheduler = scheduleFrom(h.choices)
+		const { stores, getState } = makeInMemoryStores(h.initialAuth)
+		let callCount = 0
+		let cancelledWriteRejected = false
+		let releaseFirstGate!: () => void
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirstGate = resolve
+		})
+		let firstAuthorizerEntered!: () => void
+		const firstEntered = new Promise<void>((resolve) => {
+			firstAuthorizerEntered = resolve
+		})
+
+		const auth = new RuntimeAuthentication(stores, {
+			authorizeOAuth: async ({ grants }) => {
+				const seq = ++callCount
+				if (seq === 1) {
+					firstAuthorizerEntered()
+					await firstGate
+					// Simulate a late grant write arriving after the flow was aborted.
+					await scheduler.schedule(
+						Promise.resolve().then(async () => {
+							try {
+								await grants.update(() =>
+									makeTokenGrant('stale-cancelled-token'),
+								)
+							} catch {
+								cancelledWriteRejected = true
+							}
+						}),
+						'cancelled write',
+						'cancelled',
+					)
+					return
+				}
+				await scheduler.schedule(
+					Promise.resolve().then(async () => {
+						await grants.update(() => makeTokenGrant('replacement-token'))
+					}),
+					'replacement write',
+					'replacement',
+				)
+			},
+		})
+
+		let disconnectFirst: (() => void) | undefined
+		const firstCaller: RuntimeCaller = {
+			id: 'caller-1',
+			send: async () => {},
+			requestInput: async () => null,
+			onDisconnect: (listener) => {
+				disconnectFirst = listener
+				return () => {
+					disconnectFirst = undefined
+				}
+			},
+		}
+
+		try {
+			const challenge =
+				h.initialAuth === 'none'
+					? {
+							status: 401 as const,
+							resourceMetadataUrl:
+								'https://mcp.example.com/.well-known/oauth-protected-resource',
+						}
+					: undefined
+
+			const firstPromise = auth.authorize('srv', firstCaller, {
+				challenge,
+				interactive: true,
+			})
+			await firstEntered
+			// Disconnect the sole caller, aborting the first flow.
+			disconnectFirst?.()
+			const firstOutcome = await firstPromise
+
+			let replacementPromise: Promise<'ready' | 'disconnected'> | undefined
+			if (h.launchReplacement) {
+				const secondCaller: RuntimeCaller = {
+					id: 'caller-2',
+					send: async () => {},
+					requestInput: async () => null,
+					onDisconnect: () => () => {},
+				}
+				replacementPromise = auth.authorize('srv', secondCaller, {
+					challenge,
+					interactive: true,
+				})
+			}
+
+			// Now allow the cancelled flow's late grant write to race with any replacement flow.
+			releaseFirstGate()
+			await scheduler.waitIdle()
+			const replacementOutcome = replacementPromise
+				? await replacementPromise
+				: 'none'
+			await auth.close()
+
+			const finalState = getState()
+			const srv = finalState.registry.servers.srv
+			const finalAuthKind =
+				srv && srv.transport !== 'stdio' && srv.auth.kind === 'oauth'
+					? 'oauth'
+					: 'none'
+			const storedAccessToken =
+				finalState.credentials.oauth.srv?.accounts.default?.tokens?.value
+					.access_token
+
+			observe('fence', {
+				firstOutcome: firstOutcome as 'disconnected',
+				replacementOutcome,
+				finalAuthKind,
+				storedAccessToken,
+				cancelledWriteRejected,
+			} satisfies GrantFenceExpected)
+		} catch (error) {
+			observe('error', error instanceof Error ? error.message : String(error))
+		} finally {
+			releaseFirstGate()
+			await auth.close().catch(() => {})
+		}
+	},
+	check: (_h, observations: readonly Observation[], expected) => {
+		const err = observations.find((o) => o.checkpoint === 'error')
+		if (err) {
+			return violation(
+				'error',
+				`RuntimeAuthentication threw unexpectedly: ${String(err.value)}`,
+				'aborted grant write fence',
+			)
+		}
+		const actual = observations.find((o) => o.checkpoint === 'fence')?.value
+		return (
+			differs(
+				'fence',
+				'aborted grant write fence',
+				actual,
+				expected,
+				'aborted authentication flow mutated stored credentials or server auth kind',
+			) ?? pass
+		)
+	},
+	calibrations: [
+		{
+			name: 'leaks-cancelled-grant-into-none-server',
+			law: 'aborted grant write fence',
+			difference: 'mutated stored credentials or server auth kind',
+			history: {
+				constructed: 'cancelled-flow-must-not-promote-none-server-to-oauth',
+			},
+			corrupt: (trace) =>
+				trace.map((o) => {
+					if (o.checkpoint !== 'fence') return o
+					const v = o.value as GrantFenceExpected
+					return {
+						...o,
+						value: {
+							...v,
+							finalAuthKind: 'oauth',
+							storedAccessToken: 'stale-cancelled-token',
+							cancelledWriteRejected: false,
+						},
 					}
 				}),
 		},

@@ -76,6 +76,10 @@ type IntentDefect =
 interface SymbolicIntentSpec {
 	op: ValidOp
 	includeOptionals: boolean
+	includeAccount: boolean
+	notificationMode: 'omitted' | 'buffer' | 'discard'
+	strategy: 'omitted' | 'pinned' | 'round-robin' | 'random'
+	transport: 'http' | 'stdio'
 	bearerAsRecord: boolean
 	defect: IntentDefect
 }
@@ -87,14 +91,14 @@ type ConnectionStep =
 			kind: 'malformed-hello'
 			reason: 'extra-key' | 'empty-client' | 'bad-version-type' | 'not-object'
 	  }
-	| { kind: 'valid-intent'; op: ValidOp }
+	| { kind: 'valid-intent'; op: ValidOp; includeAccount: boolean }
 	| { kind: 'invalid-intent'; defect: Exclude<IntentDefect, 'none'> }
 
 type ConnectionPhase = 'awaiting-hello' | 'ready' | 'complete'
 
 type StepProjection =
 	| { kind: 'hello' }
-	| { kind: 'intent'; op: string }
+	| { kind: 'intent'; intent: Record<string, unknown> }
 	| { kind: 'error'; code: RuntimeErrorCode; hasMessage: boolean }
 	| { kind: 'malformed-return' }
 
@@ -105,31 +109,30 @@ function buildValidIntent(spec: SymbolicIntentSpec): Record<string, unknown> {
 		case 'status':
 		case 'stop':
 			return base
-		case 'call':
-			return spec.includeOptionals
-				? {
-						...base,
-						serverName: 'srv',
-						toolName: 'run',
-						input: { a: 1 },
-						notificationMode: 'discard',
-						account: 'work',
-					}
-				: {
-						...base,
-						serverName: 'srv',
-						toolName: 'run',
-						input: {},
-					}
+		case 'call': {
+			const frame: Record<string, unknown> = {
+				...base,
+				serverName: 'srv',
+				toolName: 'run',
+				input: spec.includeOptionals ? { a: 1 } : {},
+			}
+			if (spec.notificationMode !== 'omitted') {
+				frame.notificationMode = spec.notificationMode
+			}
+			if (spec.includeAccount) {
+				frame.account = 'work'
+			}
+			return frame
+		}
 		case 'addServer':
 			return spec.includeOptionals
 				? {
 						...base,
 						serverName: 'srv',
-						transport: 'http',
+						transport: spec.transport,
 						url: 'https://example.com/mcp',
 						bearer: spec.bearerAsRecord ? { work: 'tok' } : ['tok'],
-						account: 'work',
+						...(spec.includeAccount ? { account: 'work' } : {}),
 						command: 'node',
 						args: ['server.js'],
 						env: { KEY: 'val' },
@@ -137,12 +140,12 @@ function buildValidIntent(spec: SymbolicIntentSpec): Record<string, unknown> {
 				: {
 						...base,
 						serverName: 'srv',
-						transport: 'stdio',
+						transport: spec.transport,
 					}
 		case 'removeServers':
 			return { ...base, serverNames: ['srv'] }
 		case 'syncSchemas':
-			return spec.includeOptionals
+			return spec.includeAccount
 				? { ...base, serverNames: ['srv'], account: 'work' }
 				: { ...base, serverNames: [] }
 		case 'listAccounts':
@@ -152,18 +155,18 @@ function buildValidIntent(spec: SymbolicIntentSpec): Record<string, unknown> {
 				? { ...base, serverName: 'srv', account: 'work', bearer: 'tok' }
 				: { ...base, serverName: 'srv', account: 'work' }
 		case 'loginAccount':
-			return spec.includeOptionals
+			return spec.includeAccount
 				? { ...base, serverName: 'srv', account: 'work' }
 				: { ...base, serverName: 'srv' }
-		case 'selectAccount':
-			return spec.includeOptionals
-				? {
-						...base,
-						serverName: 'srv',
-						account: 'work',
-						strategy: 'round-robin',
-					}
-				: { ...base, serverName: 'srv' }
+		case 'selectAccount': {
+			const frame: Record<string, unknown> = {
+				...base,
+				serverName: 'srv',
+			}
+			if (spec.includeAccount) frame.account = 'work'
+			if (spec.strategy !== 'omitted') frame.strategy = spec.strategy
+			return frame
+		}
 		case 'removeAccount':
 			return { ...base, serverName: 'srv', account: 'work' }
 	}
@@ -275,9 +278,13 @@ function materializeConnectionStep(step: ConnectionStep): unknown {
 			}
 			break
 		case 'valid-intent':
-			return materializeIntent({
+			return buildValidIntent({
 				op: step.op,
 				includeOptionals: false,
+				includeAccount: step.includeAccount,
+				notificationMode: 'omitted',
+				strategy: 'omitted',
+				transport: 'http',
 				bearerAsRecord: false,
 				defect: 'none',
 			})
@@ -285,6 +292,10 @@ function materializeConnectionStep(step: ConnectionStep): unknown {
 			return materializeIntent({
 				op: 'call',
 				includeOptionals: false,
+				includeAccount: false,
+				notificationMode: 'omitted',
+				strategy: 'omitted',
+				transport: 'http',
 				bearerAsRecord: false,
 				defect: step.defect,
 			})
@@ -349,7 +360,19 @@ function modelConnectionSteps(steps: readonly ConnectionStep[]): {
 		// phase === 'ready'
 		if (step.kind === 'valid-intent') {
 			phase = 'complete'
-			outcomes.push({ kind: 'intent', op: step.op })
+			outcomes.push({
+				kind: 'intent',
+				intent: buildValidIntent({
+					op: step.op,
+					includeOptionals: false,
+					includeAccount: step.includeAccount,
+					notificationMode: 'omitted',
+					strategy: 'omitted',
+					transport: 'http',
+					bearerAsRecord: false,
+					defect: 'none',
+				}),
+			})
 			transitions.push('ready->complete')
 		} else {
 			outcomes.push({
@@ -394,6 +417,7 @@ const connectionStepArb: fc.Arbitrary<ConnectionStep> = fc.oneof(
 	fc.record({
 		kind: fc.constant<'valid-intent'>('valid-intent'),
 		op: validOpArb,
+		includeAccount: fc.boolean(),
 	}),
 	fc.record({
 		kind: fc.constant<'invalid-intent'>('invalid-intent'),
@@ -429,8 +453,8 @@ const connectionConstructed: ConstructedHistory<ConnectionStep[]>[] = [
 			{ kind: 'malformed-hello', reason: 'extra-key' },
 			{ kind: 'valid-hello' },
 			{ kind: 'invalid-intent', defect: 'bad-op' },
-			{ kind: 'valid-intent', op: 'status' },
-			{ kind: 'valid-intent', op: 'stop' },
+			{ kind: 'valid-intent', op: 'call', includeAccount: true },
+			{ kind: 'valid-intent', op: 'stop', includeAccount: false },
 		],
 	},
 	{
@@ -487,10 +511,14 @@ oracleProperty<ConnectionStep[], StepProjection[]>({
 				observe('step', { kind: 'malformed-return' } satisfies StepProjection)
 			} else if (res.kind === 'hello') {
 				observe('step', { kind: 'hello' } satisfies StepProjection)
-			} else if (res.kind === 'intent' && typeof res.intent?.op === 'string') {
+			} else if (
+				res.kind === 'intent' &&
+				res.intent &&
+				typeof res.intent === 'object'
+			) {
 				observe('step', {
 					kind: 'intent',
-					op: res.intent.op,
+					intent: structuredClone(res.intent as Record<string, unknown>),
 				} satisfies StepProjection)
 			} else if (res.kind === 'error' && typeof res.error?.code === 'string') {
 				observe('step', {
@@ -542,6 +570,19 @@ oracleProperty<ConnectionStep[], StepProjection[]>({
 const intentSpecArb: fc.Arbitrary<SymbolicIntentSpec> = fc.record({
 	op: validOpArb,
 	includeOptionals: fc.boolean(),
+	includeAccount: fc.boolean(),
+	notificationMode: fc.constantFrom<'omitted' | 'buffer' | 'discard'>(
+		'omitted',
+		'buffer',
+		'discard',
+	),
+	strategy: fc.constantFrom<'omitted' | 'pinned' | 'round-robin' | 'random'>(
+		'omitted',
+		'pinned',
+		'round-robin',
+		'random',
+	),
+	transport: fc.constantFrom<'http' | 'stdio'>('http', 'stdio'),
 	bearerAsRecord: fc.boolean(),
 	defect: fc.constantFrom<IntentDefect>(
 		'none',
@@ -559,10 +600,28 @@ const intentSpecArb: fc.Arbitrary<SymbolicIntentSpec> = fc.record({
 const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 	{
 		name: 'valid-call-with-optionals',
-		enters: ['accepted', 'with-optionals'],
+		enters: ['accepted', 'with-optionals', 'call-buffer-mode'],
 		build: () => ({
 			op: 'call',
 			includeOptionals: true,
+			includeAccount: true,
+			notificationMode: 'buffer',
+			strategy: 'omitted',
+			transport: 'http',
+			bearerAsRecord: false,
+			defect: 'none',
+		}),
+	},
+	{
+		name: 'valid-call-discard-mode',
+		enters: ['accepted', 'call-discard-mode'],
+		build: () => ({
+			op: 'call',
+			includeOptionals: false,
+			includeAccount: false,
+			notificationMode: 'discard',
+			strategy: 'omitted',
+			transport: 'http',
 			bearerAsRecord: false,
 			defect: 'none',
 		}),
@@ -573,6 +632,10 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 		build: () => ({
 			op: 'addServer',
 			includeOptionals: true,
+			includeAccount: true,
+			notificationMode: 'omitted',
+			strategy: 'omitted',
+			transport: 'http',
 			bearerAsRecord: true,
 			defect: 'none',
 		}),
@@ -583,6 +646,24 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 		build: () => ({
 			op: 'addServer',
 			includeOptionals: true,
+			includeAccount: false,
+			notificationMode: 'omitted',
+			strategy: 'omitted',
+			transport: 'stdio',
+			bearerAsRecord: false,
+			defect: 'none',
+		}),
+	},
+	{
+		name: 'valid-selectAccount-pinned',
+		enters: ['accepted', 'select-strategy-pinned'],
+		build: () => ({
+			op: 'selectAccount',
+			includeOptionals: false,
+			includeAccount: true,
+			notificationMode: 'omitted',
+			strategy: 'pinned',
+			transport: 'http',
 			bearerAsRecord: false,
 			defect: 'none',
 		}),
@@ -593,6 +674,10 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 		build: () => ({
 			op: 'removeServers',
 			includeOptionals: false,
+			includeAccount: false,
+			notificationMode: 'omitted',
+			strategy: 'omitted',
+			transport: 'http',
 			bearerAsRecord: false,
 			defect: 'bad-required-field',
 		}),
@@ -603,6 +688,10 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 		build: () => ({
 			op: 'status',
 			includeOptionals: false,
+			includeAccount: false,
+			notificationMode: 'omitted',
+			strategy: 'omitted',
+			transport: 'http',
 			bearerAsRecord: false,
 			defect: 'extra-key',
 		}),
@@ -613,6 +702,10 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 		build: () => ({
 			op: 'call',
 			includeOptionals: false,
+			includeAccount: false,
+			notificationMode: 'omitted',
+			strategy: 'omitted',
+			transport: 'http',
 			bearerAsRecord: false,
 			defect: 'bad-required-field',
 		}),
@@ -623,6 +716,10 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 		build: () => ({
 			op: 'selectAccount',
 			includeOptionals: true,
+			includeAccount: true,
+			notificationMode: 'omitted',
+			strategy: 'round-robin',
+			transport: 'http',
 			bearerAsRecord: false,
 			defect: 'bad-optional-field',
 		}),
@@ -630,7 +727,7 @@ const intentConstructed: ConstructedHistory<SymbolicIntentSpec>[] = [
 ]
 
 type IntentParseProjection =
-	| { ok: true; op: string }
+	| { ok: true; intent: Record<string, unknown> }
 	| { ok: false; code: RuntimeErrorCode; hasMessage: boolean }
 	| { ok: false; malformed: true }
 
@@ -639,10 +736,10 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 	owns: ['src/runtime-protocol.ts#parseRuntimeIntent'],
 	law: {
 		statement:
-			'parseRuntimeIntent accepts every well-formed frame for all 12 RuntimeIntent ops (with or without optional fields) and rejects every frame with missing/empty required fields, invalid optional fields, extra keys, unknown ops, or non-record inputs with code invalid-frame.',
+			'parseRuntimeIntent accepts every well-formed frame for all 12 RuntimeIntent ops (preserving every contractual field across optional/enum combinations) and rejects every frame with missing/empty required fields, invalid optional fields, extra keys, unknown ops, or non-record inputs with code invalid-frame.',
 		authority: 'src/runtime-protocol.ts wire contract',
 		limits:
-			'Tests canonical valid frames and single-axis structural defects across all 12 ops.',
+			'Tests canonical valid frames with independent optional/enum combinations and single-axis structural defects across all 12 ops.',
 	},
 	histories: {
 		arbitrary: intentSpecArb,
@@ -651,6 +748,9 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 		states: [
 			'accepted',
 			'with-optionals',
+			'call-buffer-mode',
+			'call-discard-mode',
+			'select-strategy-pinned',
 			'bearer-record',
 			'rejected-extra-key',
 			'rejected-bad-required',
@@ -660,13 +760,22 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 	},
 	model: (spec) =>
 		spec.defect === 'none'
-			? { ok: true, op: spec.op }
+			? { ok: true, intent: buildValidIntent(spec) }
 			: { ok: false, code: 'invalid-frame', hasMessage: true },
 	reached: (spec) => {
 		const states: string[] = []
 		if (spec.defect === 'none') {
 			states.push('accepted')
 			if (spec.includeOptionals) states.push('with-optionals')
+			if (spec.op === 'call' && spec.notificationMode === 'buffer') {
+				states.push('call-buffer-mode')
+			}
+			if (spec.op === 'call' && spec.notificationMode === 'discard') {
+				states.push('call-discard-mode')
+			}
+			if (spec.op === 'selectAccount' && spec.strategy === 'pinned') {
+				states.push('select-strategy-pinned')
+			}
 			if (
 				spec.op === 'addServer' &&
 				spec.includeOptionals &&
@@ -685,7 +794,11 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 	},
 	driver: (spec, observe) => {
 		const parsed = parseRuntimeIntent(materializeIntent(spec)) as
-			| { op?: unknown; code?: unknown; message?: unknown }
+			| (Record<string, unknown> & {
+					op?: unknown
+					code?: unknown
+					message?: unknown
+			  })
 			| undefined
 		if (!parsed || typeof parsed !== 'object') {
 			observe('parsed', {
@@ -702,7 +815,7 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 		} else if (typeof parsed.op === 'string') {
 			observe('parsed', {
 				ok: true,
-				op: parsed.op,
+				intent: structuredClone(parsed),
 			} satisfies IntentParseProjection)
 		} else {
 			observe('parsed', {
@@ -719,7 +832,7 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 				'intent validation',
 				actual,
 				expected,
-				'parseRuntimeIntent acceptance or error code diverged from contract',
+				'parseRuntimeIntent acceptance, fields, or error code diverged from contract',
 			) ?? pass
 		)
 	},
@@ -727,14 +840,33 @@ oracleProperty<SymbolicIntentSpec, IntentParseProjection>({
 		{
 			name: 'accepts-extra-key-on-status',
 			law: 'intent validation',
-			difference: 'acceptance or error code diverged',
+			difference: 'acceptance, fields, or error code diverged',
 			history: { constructed: 'rejected-extra-key' },
 			corrupt: (trace) =>
 				trace.map((o) =>
 					o.checkpoint === 'parsed'
-						? { ...o, value: { ok: true, op: 'status' } }
+						? {
+								...o,
+								value: {
+									ok: true,
+									intent: { requestId: 'req-1', op: 'status' },
+								},
+							}
 						: o,
 				),
+		},
+		{
+			name: 'drops-call-account-field',
+			law: 'intent validation',
+			difference: 'acceptance, fields, or error code diverged',
+			history: { constructed: 'valid-call-with-optionals' },
+			corrupt: (trace) =>
+				trace.map((o) => {
+					if (o.checkpoint !== 'parsed') return o
+					const v = o.value as { ok: true; intent: Record<string, unknown> }
+					const { account: _drop, ...rest } = v.intent
+					return { ...o, value: { ok: true, intent: rest } }
+				}),
 		},
 	],
 })
