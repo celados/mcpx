@@ -31,4 +31,5 @@ jobs:
         env:
           FIRECRAWL_API_KEY: test
           LINEAR_API_KEY: test
+      - run: bun run test:oracles
       - run: bun run build
