@@ -7,7 +7,7 @@ The surface depends on the registry, so read only the slice you need. A selector
 ## Everywhere
 
 - Registration and OAuth are human-owned. If a needed server is missing or unauthenticated, stop and ask the user. Don't hand-edit files under `~/.agents/mcpx/state-v2/` unless they ask for registry surgery.
-- Default output is agent-optimized (YAML for structured content, text passed through, media saved as `file saved <path>`). Pass `--context "{ output: 'raw' }"` only when exact server output matters.
+- Default output is agent-optimized (YAML for structured content, text passed through, media saved as `file saved <path>`). Pass `_output: 'raw'` in the input object (or `--_output raw`) only when exact server output matters.
 
 ## Approaching a server — `'<server>.*'`
 
@@ -28,7 +28,7 @@ Only when the user asks. After `@server.add`, HTTP and stdio servers behave iden
 
 A server can hold several named accounts (credentials); `mcpx @account.list "{ server: '<server>' }"` shows them, their health and the selection (`pinned (<account>)`, `round-robin`, `random`). On a multi-account server, results and errors carry `$account: <name>`.
 
-- To run one call as a specific account, add `--context "{ account: '<account>' }"` to the tool call. Prefer this for per-task choices: `@account.select` changes the user's global default and affects every other agent, so call it only when the user asks.
+- To run one call as a specific account, include `_account: '<account>'` in the tool call input (or `--_account <account>`). Prefer this for per-task choices: `@account.select` changes the user's global default and affects every other agent, so call it only when the user asks.
 - `@account.add`, `@account.login` (browser sign-in, needs a TTY; otherwise ask the user to run it), `@account.select` and `@account.remove` are user-owned like registration.
 - A rotated call that reports `No account of <server> could take the call` needs the user to sign one in again with `@account.login`.
 

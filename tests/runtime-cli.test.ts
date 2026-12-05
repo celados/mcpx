@@ -5,7 +5,7 @@ import path from 'node:path'
 
 const mainPath = path.join(import.meta.dir, '..', 'src', 'main.ts')
 const fixtureServers: Bun.Server<unknown>[] = []
-const rawContext = ['--context', "{ output: 'raw' }"]
+const rawContext = ['--_output', 'raw']
 describe('Runtime CLI adapter lifecycle', () => {
 	let home: string
 

@@ -63,7 +63,7 @@ read with own-property lookups only. The first Account is `default` unless named
 
 ### Choosing the Account
 
-1. `--context "{ account }"` on a tool call → that Account, for that Call only.
+1. `{ _account }` (or `--_account`) on a tool call → that Account, for that Call only.
    Unknown names fail before any I/O.
 2. `pinned` → the pinned Account.
 3. `round-robin` / `random` → a usable Account (below). If none is usable,
@@ -143,7 +143,7 @@ one Account never writes `reauth-required` to the server-level entry.
 On servers with more than one Account, every tool result and every tool or
 call error carries the Account: `$account: b` merged like `$notifications` in
 optimized output, and `account` in the structured error detail. Raw output
-(`--context "{ output: 'raw' }"`) is never rewritten.
+(`{ _output: 'raw' }`) is never rewritten.
 
 ## CLI surface
 
@@ -163,7 +163,7 @@ mcpx @account.select "{ server: 'sentry', account: 'celados' }"
 mcpx @account.select "{ server: 'higgsfield', strategy: 'round-robin' }"
 mcpx @account.remove "{ server: 'higgsfield', account: 'b' }"
 
-mcpx higgsfield.generate_image '{...}' --context "{ account: 'b' }"
+mcpx higgsfield.generate_image "{ ..., _account: 'b' }"
 ```
 
 - `@account.add` fails if the Account exists; `@account.login` fails if it does
@@ -171,11 +171,11 @@ mcpx higgsfield.generate_image '{...}' --context "{ account: 'b' }"
   `@account.login` means the only Account, else the pinned one; a rotating
   server with several asks on a TTY and otherwise fails listing them.
 - `@account.remove` refuses the last Account and the pinned one.
-- `--context "{ account }"` applies to tool calls only.
+- `{ _account }` applies to tool calls only.
 - `@server.add` takes `bearer` as a string, an array (Accounts `1..n`,
   round-robin) or `{ account: value }`.
 - Selection is global to the user. The skill tells agents to use
-  `--context "{ account }"` for per-task choices and to call
+  `{ _account }` for per-task choices and to call
   `@account.select` only when the user asks to change the default.
 
 ## State
@@ -251,5 +251,5 @@ mcpx higgsfield.<tool> '{...}'                                # alternates defau
 
 Acceptance: consecutive Calls report different `$account`; a revoked Account is
 skipped without a browser and listed reauth-required; `@account.select` with an
-Account survives `@daemon.stop`; `--context "{ account: 'b' }"` overrides
+Account survives `@daemon.stop`; `{ _account: 'b' }` overrides
 rotation for one Call.

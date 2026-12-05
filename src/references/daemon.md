@@ -12,7 +12,7 @@ unexpected behavior. Use it before filing an issue.
 ## Inspect daemon state
 
 ```bash
-mcpx @daemon.status --context "{ output: 'raw' }"
+mcpx @daemon.status "{ _output: 'raw' }"
 ```
 
 Returns JSON with:

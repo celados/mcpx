@@ -6,5 +6,5 @@ const argv = process.argv.slice(2)
 if (argv[0] === '@daemon.server') {
 	await runDaemonServer()
 } else {
-	await runMcpx(argv, process.cwd(), import.meta.path)
+	process.exit(await runMcpx(argv, process.cwd(), import.meta.path))
 }

@@ -10,7 +10,7 @@ const fixturePath = path.join(
 	'fixtures',
 	'notification-mcp-server.mjs',
 )
-const rawContext = ['--context', "{ output: 'raw' }"]
+const rawContext = ['--_output', 'raw']
 
 let home: string
 
