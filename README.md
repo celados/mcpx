@@ -213,7 +213,7 @@ mcpx @account.add "{ server: 'higgsfield', account: 'b' }"            # browser 
 mcpx @account.select "{ server: 'higgsfield', strategy: 'round-robin' }" # or 'random'
 mcpx @account.select "{ server: 'sentry', account: 'celados' }"          # pin one
 mcpx @account.list "{ server: 'higgsfield' }"                             # health and selection
-mcpx higgsfield.<tool> '{…}' --context "{ account: 'b' }"                # one call only
+mcpx higgsfield.<tool> "{ …, _account: 'b' }"                            # one call only
 ```
 
 - `pinned` (the default) sends every call to the pinned account; the pin is
@@ -229,7 +229,7 @@ mcpx higgsfield.<tool> '{…}' --context "{ account: 'b' }"                # one
 - `@account.remove` refuses the last account (use `@server.remove`) and the
   pinned one (pin another first).
 
-The selection is global to the user. Agents should use `--context "{ account }"`
+The selection is global to the user. Agents should use `_account` in the tool call input
 for a per-task choice and change the selection only when the user asks.
 
 For OAuth servers that support dynamic client registration, mcpx registers a
@@ -279,7 +279,7 @@ mcpx optimizes output for humans and agents by default:
 Use argc context to preserve raw server output:
 
 ```bash
-mcpx posthog.projects-get --context "{ output: 'raw' }"
+mcpx posthog.projects-get "{ _output: 'raw' }"
 ```
 
 ## Project Skills

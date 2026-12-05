@@ -156,35 +156,41 @@ describe('router', () => {
 
 		const exactHidden = inspect(router, '@daemon.server', { name: 'mcpx' })
 		expect(exactHidden).toContain('### @daemon.server')
+
+		const skillSlice = inspect(router, '@skill-install', { name: 'mcpx' })
+		expect(skillSlice).toContain('### @skill-install')
+		expect(skillSlice).not.toContain('_output')
 	})
 
-	it('scales cleanly to 600+ commands for verify, @schema, and @search', async () => {
+	it('scales cleanly to 600+ commands for cold @schema, @search, and verify', async () => {
 		const registry = buildLargeRegistry(15, 45)
 		const startBuild = performance.now()
-		const router = buildRouter(registry)
+		const coldSchemaRouter = buildRouter(registry)
 		const buildMs = performance.now() - startBuild
 
-		const startVerify = performance.now()
-		const verified = await verify(router, { name: 'mcpx' })
-		const verifyMs = performance.now() - startVerify
-		expect(verified.commands).toBe(15 * 45 + 10)
-
 		const startBare = performance.now()
-		const bare = inspect(router, undefined, { name: 'mcpx' })
+		const bare = await captureCliRun(coldSchemaRouter, ['@schema'])
 		const bareMs = performance.now() - startBare
-		expect(bare).toContain('srv-1')
-		expect(bare).toContain('srv-15')
-		expect(bare).toContain('@server')
+		expect(bare.exitCode).toBe(0)
+		expect(bare.stdout).toContain('srv-1')
+		expect(bare.stdout).toContain('srv-15')
+		expect(bare.stdout).toContain('@server')
 
+		const coldSliceRouter = buildRouter(registry)
 		const startSlice = performance.now()
-		const slice = inspect(router, 'srv-7.tool_42', { name: 'mcpx' })
+		const slice = await captureCliRun(coldSliceRouter, [
+			'@schema',
+			'srv-7.tool_42',
+		])
 		const sliceMs = performance.now() - startSlice
-		expect(slice).toContain('### srv-7.tool_42')
-		expect(slice).toContain('_output')
-		expect(slice).toContain('_account')
+		expect(slice.exitCode).toBe(0)
+		expect(slice.stdout).toContain('### srv-7.tool_42')
+		expect(slice.stdout).toContain('_output')
+		expect(slice.stdout).toContain('_account')
 
+		const coldSearchRouter = buildRouter(registry)
 		const startSearch = performance.now()
-		const search = await captureCliRun(router, [
+		const search = await captureCliRun(coldSearchRouter, [
 			'@search',
 			'tool_42',
 			'--in',
@@ -193,6 +199,12 @@ describe('router', () => {
 		const searchMs = performance.now() - startSearch
 		expect(search.exitCode).toBe(0)
 		expect(search.stdout).toContain('srv-7.tool_42')
+
+		const verifyRouter = buildRouter(registry)
+		const startVerify = performance.now()
+		const verified = await verify(verifyRouter, { name: 'mcpx' })
+		const verifyMs = performance.now() - startVerify
+		expect(verified.commands).toBe(15 * 45 + 10)
 
 		// Generous sanity bounds so CI noise never flakes while catching regressions.
 		expect(buildMs).toBeLessThan(2_000)
@@ -212,6 +224,12 @@ describe('router', () => {
 		expect(
 			__test.accountOverrideFromArgv([
 				'higgsfield.generate',
+				"  { prompt: 'cat', _account: 'padded' }",
+			]),
+		).toBe('padded')
+		expect(
+			__test.accountOverrideFromArgv([
+				'higgsfield.generate',
 				'--_account',
 				'work',
 			]),
@@ -222,6 +240,23 @@ describe('router', () => {
 				'--_account=personal',
 			]),
 		).toBe('personal')
+		// Repeated flags: last wins, matching argc's flag parser.
+		expect(
+			__test.accountOverrideFromArgv([
+				'higgsfield.generate',
+				'--_account',
+				'first',
+				'--_account=second',
+			]),
+		).toBe('second')
+		// A JSON-looking flag value is not treated as the top-level object payload.
+		expect(
+			__test.accountOverrideFromArgv([
+				'higgsfield.generate',
+				'--query',
+				"{ _account: 'work' }",
+			]),
+		).toBeUndefined()
 		expect(
 			__test.accountOverrideFromArgv(['higgsfield.generate', '{ malformed']),
 		).toBeUndefined()

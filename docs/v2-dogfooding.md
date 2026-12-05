@@ -47,7 +47,7 @@ Expected:
 `notify-tools-changed` emits `notifications/tools/list_changed` during a call.
 
 ```sh
-bun src/main.ts notification-fixture.notify-tools-changed --context "{ output: 'raw' }"
+bun src/main.ts notification-fixture.notify-tools-changed --_output raw
 ```
 
 Expected:
@@ -58,7 +58,7 @@ Expected:
 `verbatim-notify` emits an unknown notification method.
 
 ```sh
-bun src/main.ts notification-fixture.verbatim-notify --context "{ output: 'raw' }"
+bun src/main.ts notification-fixture.verbatim-notify --_output raw
 ```
 
 Expected:
@@ -79,9 +79,9 @@ Expected:
 `idle-tools-changed` emits `notifications/tools/list_changed` after the current call has completed.
 
 ```sh
-bun src/main.ts notification-fixture.idle-tools-changed --context "{ output: 'raw' }"
+bun src/main.ts notification-fixture.idle-tools-changed --_output raw
 sleep 0.1
-bun src/main.ts notification-fixture.progress-stream "{ count: 0 }" --context "{ output: 'raw' }"
+bun src/main.ts notification-fixture.progress-stream "{ count: 0, _output: 'raw' }"
 ```
 
 Expected:
@@ -93,7 +93,7 @@ Expected:
 ## Daemon Status
 
 ```sh
-bun src/main.ts @daemon.status --context "{ output: 'raw' }"
+bun src/main.ts @daemon.status --_output raw
 ```
 
 Expected for this fixture:

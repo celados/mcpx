@@ -336,9 +336,11 @@ export function buildRouter(
 	const mainPath = options.mainPath ?? process.argv[1] ?? ''
 	const schemas = options.schemas
 
-	const base = defineBase({
+	const plainBase = defineBase({
 		jsonSchema: convertToJsonSchema,
 	})
+
+	const base = plainBase
 		.input({
 			_output: outputField,
 		})
@@ -573,7 +575,7 @@ export function buildRouter(
 				),
 			},
 		),
-		'@skill-install': base.command(
+		'@skill-install': plainBase.command(
 			{
 				description:
 					'Generate a project mcpx-servers skill or print a temporary server skill for agents.',
@@ -622,11 +624,17 @@ function buildServerRouter(
 					),
 				},
 				async ({ input, ctx }) => {
-					const {
-						_output: _ignoredOutput,
-						_account: _ignoredAccount,
-						...toolInput
-					} = input
+					const ownProps = schemaPropertyNames(tool.inputSchema)
+					const toolInput: Record<string, unknown> = {}
+					for (const [key, value] of Object.entries(input)) {
+						if (
+							(key === '_output' || key === '_account') &&
+							!ownProps.has(key)
+						) {
+							continue
+						}
+						toolInput[key] = value
+					}
 					const account = ctx.account
 					const context: McpxContext = {
 						output: ctx.output,
@@ -815,28 +823,45 @@ function runtimeCallOutput(value: unknown): unknown {
 
 /** Extract `_account` before dispatch so an unknown-tool resync uses the same account. */
 function accountOverrideFromArgv(argv: string[]): string | undefined {
-	for (let index = 1; index < argv.length; index++) {
-		const token = argv[index]!
-		if (token === '--_account') {
-			const next = argv[index + 1]
-			return next ? next : undefined
-		}
-		if (token.startsWith('--_account=')) {
-			const value = token.slice('--_account='.length)
-			return value ? value : undefined
-		}
-		if (token.startsWith('{')) {
-			try {
-				const parsed = JSON5.parse(token) as { _account?: unknown }
-				if (typeof parsed?._account === 'string' && parsed._account) {
-					return parsed._account
-				}
-			} catch {
-				// Let argc report malformed payload errors.
-			}
+	const first = argv[1]
+	if (!first) return undefined
+	const trimmed = first.trim()
+	if (trimmed.startsWith('{')) {
+		try {
+			const parsed = JSON5.parse(trimmed) as { _account?: unknown }
+			return typeof parsed?._account === 'string' && parsed._account
+				? parsed._account
+				: undefined
+		} catch {
+			// Let argc report malformed payload errors.
+			return undefined
 		}
 	}
-	return undefined
+	let account: string | undefined
+	for (let index = 1; index < argv.length; index++) {
+		const token = argv[index]!
+		if (token === '--') break
+		if (token === '--_account') {
+			const next = argv[index + 1]
+			if (next) account = next
+			index += 1
+		} else if (token.startsWith('--_account=')) {
+			const value = token.slice('--_account='.length)
+			if (value) account = value
+		}
+	}
+	return account
+}
+
+function schemaPropertyNames(schema: unknown): Set<string> {
+	if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+		return new Set()
+	}
+	const props = (schema as { properties?: unknown }).properties
+	if (!props || typeof props !== 'object' || Array.isArray(props)) {
+		return new Set()
+	}
+	return new Set(Object.keys(props))
 }
 
 /**

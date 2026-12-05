@@ -31,7 +31,7 @@ A named credential under one server declaration: an OAuth grant or a bearer valu
 _Avoid_: Profile, identity, user, second server
 
 **Account Selection**:
-The declared rule choosing the Account for a Call: `pinned` (one Account, saved), `round-robin` or `random` (over usable Accounts). A Call may override it for itself with `--context "{ account }"`.
+The declared rule choosing the Account for a Call: `pinned` (one Account, saved), `round-robin` or `random` (over usable Accounts). A Call may override it for itself with `{ _account }` (or `--_account`).
 _Avoid_: Strategy alone, load balancing, active account
 
 **Credential Identity**:
