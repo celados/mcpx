@@ -1,4 +1,16 @@
-import { c, cli, domainError, group, type Router } from '@celados/argc'
+import {
+	createCli,
+	defineBase,
+	defineRouter,
+	domainError,
+	group,
+	raw,
+	type AnyCommand,
+	type Router,
+	type RouterTree,
+	type StandardJSONSchemaV1,
+	type StandardSchemaV1,
+} from '@celados/argc'
 import {
 	cancel,
 	confirm,
@@ -33,13 +45,6 @@ import { runSkillCommand } from './skill-command'
 import { embedSkill } from './skill.embed.ts' with { type: 'macro' }
 import { MCPX_VERSION } from './version'
 
-const s = toStandardJsonSchema
-
-type HandlerOptions<TInput extends Record<string, unknown>> = {
-	input: TInput
-	context: McpxContext
-}
-
 type AddServerInput = {
 	server: string
 	transport?: 'http' | 'stdio'
@@ -51,18 +56,44 @@ type AddServerInput = {
 	env?: Record<string, string>
 }
 
-const outputContext = s(
-	v.object({
-		output: v.optional(v.picklist(['optimized', 'raw']), 'optimized'),
-		account: v.optional(
-			v.pipe(
-				v.string(),
-				v.description(
-					'Tool calls only: use this account for this one call, whatever the account selection says',
-				),
-			),
+export type BuildRouterOptions = {
+	cwd?: string
+	mainPath?: string
+	schemas?: SchemaResync
+}
+
+function hasStandardJsonSchema(
+	schema: StandardSchemaV1,
+): schema is StandardSchemaV1 & StandardJSONSchemaV1 {
+	return 'jsonSchema' in schema['~standard']
+}
+
+function convertToJsonSchema(
+	schema: StandardSchemaV1,
+): StandardJSONSchemaV1 | object {
+	if (hasStandardJsonSchema(schema)) {
+		return schema
+	}
+	return toStandardJsonSchema(schema as v.GenericSchema)
+}
+
+const outputField = v.optional(
+	v.pipe(
+		v.picklist(['optimized', 'raw']),
+		v.description(
+			'Output format: optimized (agent YAML) or raw (exact server JSON)',
 		),
-	}),
+	),
+	'optimized',
+)
+
+const accountOverrideField = v.optional(
+	v.pipe(
+		v.string(),
+		v.description(
+			'Tool calls only: use this account for this one call, whatever the account selection says',
+		),
+	),
 )
 
 const serverField = v.pipe(v.string(), v.description('Global server name'))
@@ -71,176 +102,145 @@ const accountField = v.pipe(
 	v.description('Account name: a-z, 0-9, ".", "_", "@", "-"'),
 )
 
-const serverAddInput = s(
-	v.object({
-		server: serverField,
-		transport: v.optional(
-			v.pipe(
-				v.picklist(['http', 'stdio']),
-				v.description('Default http; stdio needs command'),
-			),
+const serverAddInput = v.object({
+	server: serverField,
+	transport: v.optional(
+		v.pipe(
+			v.picklist(['http', 'stdio']),
+			v.description('Default http; stdio needs command'),
 		),
-		url: v.optional(
-			v.pipe(
+	),
+	url: v.optional(
+		v.pipe(
+			v.string(),
+			v.url(),
+			v.description('MCP Streamable HTTP endpoint URL'),
+		),
+	),
+	bearer: v.optional(
+		v.pipe(
+			v.union([
 				v.string(),
-				v.url(),
-				v.description('MCP Streamable HTTP endpoint URL'),
-			),
-		),
-		bearer: v.optional(
-			v.pipe(
-				v.union([
-					v.string(),
-					v.array(v.string()),
-					v.record(v.string(), v.string()),
-				]),
-				v.description(
-					"Token or env reference ('env:NAME', kept live). An array makes accounts 1..n that rotate round-robin; { name: value } names the accounts. Prefer env:NAME, or pass the object via stdin so a literal stays off argv",
-				),
-			),
-		),
-		account: v.optional(
-			v.pipe(
-				v.string(),
-				v.description("The first account's name (default 'default')"),
-			),
-		),
-		command: v.optional(
-			v.pipe(v.string(), v.description('Stdio MCP server command')),
-		),
-		args: v.optional(
-			v.pipe(
-				v.union([v.string(), v.array(v.string())]),
-				v.description('Stdio command arguments'),
-			),
-		),
-		env: v.optional(
-			v.pipe(
+				v.array(v.string()),
 				v.record(v.string(), v.string()),
-				v.description('Environment for the stdio process'),
+			]),
+			v.description(
+				"Token or env reference ('env:NAME', kept live). An array makes accounts 1..n that rotate round-robin; { name: value } names the accounts. Prefer env:NAME, or pass the object via stdin so a literal stays off argv",
 			),
 		),
-	}),
-)
+	),
+	account: v.optional(
+		v.pipe(
+			v.string(),
+			v.description("The first account's name (default 'default')"),
+		),
+	),
+	command: v.optional(
+		v.pipe(v.string(), v.description('Stdio MCP server command')),
+	),
+	args: v.optional(
+		v.pipe(
+			v.union([v.string(), v.array(v.string())]),
+			v.description('Stdio command arguments'),
+		),
+	),
+	env: v.optional(
+		v.pipe(
+			v.record(v.string(), v.string()),
+			v.description('Environment for the stdio process'),
+		),
+	),
+})
 
-const serverRemoveInput = s(
-	v.object({
-		server: v.optional(
-			v.pipe(
-				v.string(),
-				v.description(
-					'Global server name(s). Comma-separated for multiple. Omit to pick interactively.',
-				),
+const serverRemoveInput = v.object({
+	server: v.optional(
+		v.pipe(
+			v.string(),
+			v.description(
+				'Global server name(s). Comma-separated for multiple. Omit to pick interactively.',
 			),
 		),
-	}),
-)
+	),
+})
 
-const accountListInput = s(
-	v.object({
-		server: v.optional(
-			v.pipe(
-				v.string(),
-				v.description('Server name; omit for every server with accounts'),
-			),
+const accountListInput = v.object({
+	server: v.optional(
+		v.pipe(
+			v.string(),
+			v.description('Server name; omit for every server with accounts'),
 		),
-	}),
-)
+	),
+})
 
-const accountAddInput = s(
-	v.object({
-		server: serverField,
-		account: accountField,
-		bearer: v.optional(
-			v.pipe(
-				v.string(),
-				v.description(
-					"Bearer servers: the token or 'env:NAME'. OAuth servers sign in through the browser instead",
-				),
+const accountAddInput = v.object({
+	server: serverField,
+	account: accountField,
+	bearer: v.optional(
+		v.pipe(
+			v.string(),
+			v.description(
+				"Bearer servers: the token or 'env:NAME'. OAuth servers sign in through the browser instead",
 			),
 		),
-	}),
-)
+	),
+})
 
-const accountLoginInput = s(
-	v.object({
-		server: serverField,
-		account: v.optional(
-			v.pipe(
-				v.string(),
-				v.description(
-					'Existing account to sign in again; omit for the only or pinned account',
-				),
+const accountLoginInput = v.object({
+	server: serverField,
+	account: v.optional(
+		v.pipe(
+			v.string(),
+			v.description(
+				'Existing account to sign in again; omit for the only or pinned account',
 			),
 		),
-	}),
-)
+	),
+})
 
-const accountSelectInput = s(
-	v.object({
-		server: serverField,
-		account: v.optional(
-			v.pipe(v.string(), v.description('Pin this account for every call')),
+const accountSelectInput = v.object({
+	server: serverField,
+	account: v.optional(
+		v.pipe(v.string(), v.description('Pin this account for every call')),
+	),
+	strategy: v.optional(
+		v.pipe(
+			v.picklist(['round-robin', 'random']),
+			v.description('Rotate every call over all usable accounts'),
 		),
-		strategy: v.optional(
-			v.pipe(
-				v.picklist(['round-robin', 'random']),
-				v.description('Rotate every call over all usable accounts'),
-			),
-		),
-	}),
-)
+	),
+})
 
-const accountRemoveInput = s(
-	v.object({
-		server: serverField,
-		account: accountField,
-	}),
-)
+const accountRemoveInput = v.object({
+	server: serverField,
+	account: accountField,
+})
 
-const skillInput = s(
-	v.object({
-		servers: v.optional(
-			v.pipe(
-				v.string(),
-				v.description(
-					'Comma-separated MCP server names, for example posthog,sentry',
-				),
+const skillInput = v.object({
+	servers: v.optional(
+		v.pipe(
+			v.string(),
+			v.description(
+				'Comma-separated MCP server names, for example posthog,sentry',
 			),
 		),
-		show: v.optional(
-			v.pipe(
-				v.string(),
-				v.description(
-					'Print a temporary skill for one MCP server without writing files',
-				),
+	),
+	show: v.optional(
+		v.pipe(
+			v.string(),
+			v.description(
+				'Print a temporary skill for one MCP server without writing files',
 			),
 		),
-	}),
-)
+	),
+})
 
 export async function runMcpx(
 	argv: string[],
 	cwd: string,
 	mainPath: string,
-): Promise<void> {
-	const moved = argv[0] ? MOVED_COMMANDS[argv[0]] : undefined
-	if (moved) {
-		process.stderr.write(
-			`mcpx: ${argv[0]} moved to ${moved}, and its "name" field is now "server". See mcpx @schema '${moved.split('.')[0]}.*'.\n`,
-		)
-		process.exitCode = 2
-		return
-	}
-	const contextAccount = accountFromContext(argv)
-	if (contextAccount && argv[0]?.startsWith('@')) {
-		process.stderr.write(
-			'mcpx: --context account applies to tool calls only; manage accounts with mcpx @account.*.\n',
-		)
-		process.exitCode = 2
-		return
-	}
-	const schemas = new SchemaResync(mainPath, contextAccount)
+): Promise<number> {
+	const accountOverride = accountOverrideFromArgv(argv)
+	const schemas = new SchemaResync(mainPath, accountOverride)
 	let registry = await schemas.registry()
 	// A tool the cache has never seen may be one the server added since: ask
 	// the server before calling it unknown (ADR 0011).
@@ -251,18 +251,14 @@ export async function runMcpx(
 		registry = await schemas.resync(target.serverName).catch(() => current)
 	}
 
-	const app = cli(buildRouter(registry, schemas), {
+	const app = createCli(buildRouter(registry, { cwd, mainPath, schemas }), {
 		name: 'mcpx',
 		version: MCPX_VERSION,
 		description: 'Global MCP registry and agent-facing command surface.',
-		context: outputContext,
 		skill: embedSkill(),
 	})
 
-	await app.run(
-		{ handlers: buildHandlers(registry, cwd, mainPath) } as never,
-		argv,
-	)
+	return await app.run(argv)
 }
 
 /**
@@ -332,102 +328,280 @@ function toolTarget(
 	return { serverName, commandName }
 }
 
-function buildRouter(registry: RegistryView, schemas?: SchemaResync): Router {
-	return {
-		...buildServerRouter(registry, schemas),
+export function buildRouter(
+	registry: RegistryView,
+	options: BuildRouterOptions = {},
+): RouterTree {
+	const cwd = options.cwd ?? process.cwd()
+	const mainPath = options.mainPath ?? process.argv[1] ?? ''
+	const schemas = options.schemas
+
+	const base = defineBase({
+		jsonSchema: convertToJsonSchema,
+	})
+		.input({
+			_output: outputField,
+		})
+		.provide(({ input }) => ({
+			output: input._output as McpxContext['output'],
+			runRuntime: (intent: RuntimeIntent, context: McpxContext) =>
+				requestRuntime(intent, mainPath, {
+					onEvent: renderRuntimeProgress,
+					onInput: promptForRuntimeInput,
+				}).then((result) => renderOutput(result, context)),
+		}))
+
+	const toolBase = base
+		.input({
+			_account: accountOverrideField,
+		})
+		.provide(({ input }) => ({
+			account: input._account as string | undefined,
+		}))
+
+	return defineRouter({
+		...buildServerRouter(registry, toolBase, mainPath, schemas),
 		'@server': group(
-			{ description: 'Register and remove global MCP servers.' },
 			{
-				add: c
-					.meta({
+				description: 'Register and remove global MCP servers.',
+				visibility: 'fold',
+			},
+			{
+				add: base.command(
+					{
 						description:
 							'Add a global MCP server, discover its auth and tool schema, and sign in when it asks for OAuth.',
 						examples: [
 							`mcpx @server.add "{ server: 'posthog', url: 'https://mcp.posthog.com/mcp', bearer: 'env:POSTHOG_AUTH_HEADER' }"`,
 							`mcpx @server.add "{ server: 'open-design', transport: 'stdio', command: 'node', args: ['/path/to/open-design/apps/daemon/dist/cli.js', 'mcp'] }"`,
 						],
-					})
-					.input(serverAddInput),
-				remove: c
-					.meta({
+						input: serverAddInput,
+					},
+					async ({ input, ctx }) => {
+						const name = assertServerName(input.server)
+						const discovered = addDiscoverOptions(name, input)
+						const intent: Extract<RuntimeIntent, { op: 'addServer' }> = {
+							requestId: crypto.randomUUID(),
+							op: 'addServer',
+							serverName: name,
+							transport: discovered.transport,
+						}
+						if (input.account) intent.account = assertAccountName(input.account)
+						if (discovered.transport === 'stdio') {
+							intent.command = discovered.command
+							if (discovered.args) intent.args = discovered.args
+							if (discovered.env) intent.env = discovered.env
+						} else {
+							intent.url = discovered.url
+							const bearer = discovered.bearer
+							if (bearer !== undefined)
+								intent.bearer = typeof bearer === 'string' ? [bearer] : bearer
+						}
+						return ctx.runRuntime(intent, { output: ctx.output })
+					},
+				),
+				remove: base.command(
+					{
 						description:
 							'Remove a global MCP server with all its accounts and credentials.',
-					})
-					.input(serverRemoveInput),
+						input: serverRemoveInput,
+					},
+					async ({ input, ctx }) => {
+						const rawName = input.server
+						const names =
+							rawName === undefined
+								? await promptForServersToRemove(registry)
+								: parseRemoveNames(rawName)
+						return ctx.runRuntime(
+							{
+								requestId: crypto.randomUUID(),
+								op: 'removeServers',
+								serverNames: names,
+							},
+							{ output: ctx.output },
+						)
+					},
+				),
 			},
 		),
 		'@account': group(
 			{
 				description:
 					'Manage the accounts (credentials) of a server and which one each call uses.',
+				visibility: 'fold',
 			},
 			{
-				list: c
-					.meta({
+				list: base.command(
+					{
 						description:
 							'Show each account, its health, and the account selection.',
-					})
-					.input(accountListInput),
-				add: c
-					.meta({
+						input: accountListInput,
+					},
+					async ({ input, ctx }) => {
+						const intent: Extract<RuntimeIntent, { op: 'listAccounts' }> = {
+							requestId: crypto.randomUUID(),
+							op: 'listAccounts',
+						}
+						if (input.server) intent.serverName = assertServerName(input.server)
+						return ctx.runRuntime(intent, { output: ctx.output })
+					},
+				),
+				add: base.command(
+					{
 						description:
 							'Add a named account: OAuth signs it in through the browser, bearer stores its value. Fails if it exists.',
 						examples: [
 							`mcpx @account.add "{ server: 'higgsfield', account: 'b' }"`,
 							`mcpx @account.add "{ server: 'posthog', account: 'personal', bearer: 'env:POSTHOG_PERSONAL' }"`,
 						],
-					})
-					.input(accountAddInput),
-				login: c
-					.meta({
+						input: accountAddInput,
+					},
+					async ({ input, ctx }) => {
+						const intent: Extract<RuntimeIntent, { op: 'addAccount' }> = {
+							requestId: crypto.randomUUID(),
+							op: 'addAccount',
+							serverName: assertServerName(input.server),
+							account: assertAccountName(input.account),
+						}
+						if (input.bearer) intent.bearer = input.bearer
+						return ctx.runRuntime(intent, { output: ctx.output })
+					},
+				),
+				login: base.command(
+					{
 						description:
 							'Sign an existing OAuth account in again in the browser. Its old grant stays until the new sign-in succeeds.',
-					})
-					.input(accountLoginInput),
-				select: c
-					.meta({
+						input: accountLoginInput,
+					},
+					async ({ input, ctx }) => {
+						const serverName = assertServerName(input.server)
+						const account =
+							input.account === undefined
+								? await promptForRotatingAccount(registry, serverName)
+								: assertAccountName(input.account)
+						const intent: Extract<RuntimeIntent, { op: 'loginAccount' }> = {
+							requestId: crypto.randomUUID(),
+							op: 'loginAccount',
+							serverName,
+						}
+						if (account) intent.account = account
+						return ctx.runRuntime(intent, { output: ctx.output })
+					},
+				),
+				select: base.command(
+					{
 						description:
-							'Choose the account calls use: pin one, or rotate over all (round-robin, random). Global to the user; for one call prefer --context "{ account }".',
+							'Choose the account calls use: pin one, or rotate over all (round-robin, random). Global to the user; for one call prefer { _account }.',
 						examples: [
 							`mcpx @account.select "{ server: 'sentry', account: 'celados' }"`,
 							`mcpx @account.select "{ server: 'higgsfield', strategy: 'round-robin' }"`,
 						],
-					})
-					.input(accountSelectInput),
-				remove: c
-					.meta({
+						input: accountSelectInput,
+					},
+					async ({ input, ctx }) => {
+						const intent: Extract<RuntimeIntent, { op: 'selectAccount' }> = {
+							requestId: crypto.randomUUID(),
+							op: 'selectAccount',
+							serverName: assertServerName(input.server),
+						}
+						if (input.account) intent.account = assertAccountName(input.account)
+						if (input.strategy) intent.strategy = input.strategy
+						return ctx.runRuntime(intent, { output: ctx.output })
+					},
+				),
+				remove: base.command(
+					{
 						description:
 							'Remove one account and its credential. Not the last one (use @server.remove) or the pinned one (pin another first).',
-					})
-					.input(accountRemoveInput),
+						input: accountRemoveInput,
+					},
+					async ({ input, ctx }) =>
+						ctx.runRuntime(
+							{
+								requestId: crypto.randomUUID(),
+								op: 'removeAccount',
+								serverName: assertServerName(input.server),
+								account: assertAccountName(input.account),
+							},
+							{ output: ctx.output },
+						),
+				),
 			},
 		),
 		'@daemon': group(
-			{ description: 'Inspect or stop the local mcpxd daemon.' },
 			{
-				status: c.meta({
-					description: 'Show local mcpxd daemon status.',
-				}),
-				stop: c.meta({
-					description: 'Stop local mcpxd and its managed stdio MCP processes.',
-				}),
-				server: c.meta({
-					description: 'Run the local mcpxd daemon server.',
-					hidden: true,
-				}),
+				description: 'Inspect or stop the local mcpxd daemon.',
+				visibility: 'fold',
+			},
+			{
+				status: base.command(
+					{
+						description: 'Show local mcpxd daemon status.',
+					},
+					async ({ ctx }) =>
+						await renderOutput(
+							await requestRuntime(
+								{ requestId: crypto.randomUUID(), op: 'status' },
+								mainPath,
+							),
+							{ output: ctx.output },
+						),
+				),
+				stop: base.command(
+					{
+						description:
+							'Stop local mcpxd and its managed stdio MCP processes.',
+					},
+					async ({ ctx }) =>
+						await renderOutput(
+							await requestRuntime(
+								{ requestId: crypto.randomUUID(), op: 'stop' },
+								mainPath,
+								{ start: false },
+							),
+							{ output: ctx.output },
+						),
+				),
+				server: raw(
+					{
+						description: 'Run the local mcpxd daemon server.',
+						visibility: 'hidden',
+					},
+					async () => {
+						await runDaemonServer()
+					},
+				),
 			},
 		),
-		'@skill-install': c
-			.meta({
+		'@skill-install': base.command(
+			{
 				description:
 					'Generate a project mcpx-servers skill or print a temporary server skill for agents.',
-			})
-			.input(skillInput),
-	}
+				visibility: 'fold',
+				input: skillInput,
+			},
+			async ({ input }) => await runSkillCommand(registry, cwd, input),
+		),
+	})
+}
+
+type ToolBuilder = {
+	command(
+		spec: {
+			description?: string
+			input: StandardSchemaV1<Record<string, unknown>, Record<string, unknown>>
+		},
+		handler: (args: {
+			input: Record<string, unknown>
+			ctx: { output: McpxContext['output']; account: string | undefined }
+		}) => Promise<string | undefined>,
+	): AnyCommand
 }
 
 function buildServerRouter(
 	registry: RegistryView,
+	toolBase: ToolBuilder,
+	mainPath: string,
 	schemas?: SchemaResync,
 ): Record<string, Router> {
 	const servers: Record<string, Router> = {}
@@ -435,12 +609,10 @@ function buildServerRouter(
 		const tools = server.tools ?? []
 		const children: Record<string, Router> = {}
 		for (const tool of tools) {
-			children[tool.commandName] = c
-				.meta({
+			children[tool.commandName] = toolBase.command(
+				{
 					description: describeTool(tool, serverName),
-				})
-				.input(
-					jsonSchemaToStandardSchema(
+					input: jsonSchemaToStandardSchema(
 						tool.inputSchema,
 						schemas
 							? {
@@ -448,7 +620,50 @@ function buildServerRouter(
 								}
 							: {},
 					),
-				)
+				},
+				async ({ input, ctx }) => {
+					const {
+						_output: _ignoredOutput,
+						_account: _ignoredAccount,
+						...toolInput
+					} = input
+					const account = ctx.account
+					const context: McpxContext = {
+						output: ctx.output,
+						...(account ? { account } : {}),
+					}
+					let result: unknown
+					try {
+						result = await requestRuntime(
+							{
+								requestId: crypto.randomUUID(),
+								op: 'call',
+								serverName,
+								toolName: tool.name,
+								input: toolInput,
+								notificationMode: notificationModeFromEnv(),
+								...(account ? { account } : {}),
+							},
+							mainPath,
+							{
+								onEvent: renderRuntimeProgress,
+								onInput: promptForRuntimeInput,
+							},
+						)
+					} catch (error) {
+						throw domainError(
+							'MCP_CALL_FAILED',
+							error instanceof Error ? error.message : String(error),
+							{
+								server: serverName,
+								tool: tool.name,
+								...(account ? { account } : {}),
+							},
+						)
+					}
+					return await renderOutput(runtimeCallOutput(result), context)
+				},
+			)
 		}
 		servers[serverName] = group(
 			{ description: describeServer(serverName, server) },
@@ -520,209 +735,6 @@ function toolAnnotationHints(
 	if (annotations.idempotentHint) hints.push('idempotent')
 	if (annotations.openWorldHint === false) hints.push('closed-world')
 	return hints
-}
-
-function buildHandlers(
-	registry: RegistryView,
-	cwd: string,
-	mainPath = process.argv[1] ?? '',
-): Record<string, unknown> {
-	const handlers: Record<string, unknown> = {}
-
-	for (const [serverName, server] of Object.entries(registry.servers)) {
-		const serverHandlers: Record<string, unknown> = {}
-		for (const tool of server.tools ?? []) {
-			serverHandlers[tool.commandName] = async (
-				options: HandlerOptions<Record<string, unknown>>,
-			) => {
-				let result: unknown
-				try {
-					result = await requestRuntime(
-						{
-							requestId: crypto.randomUUID(),
-							op: 'call',
-							serverName,
-							toolName: tool.name,
-							input: options.input,
-							notificationMode: notificationModeFromEnv(),
-							...(options.context.account
-								? { account: options.context.account }
-								: {}),
-						},
-						mainPath,
-						{ onEvent: renderRuntimeProgress, onInput: promptForRuntimeInput },
-					)
-				} catch (error) {
-					throw domainError(
-						'MCP_CALL_FAILED',
-						error instanceof Error ? error.message : String(error),
-						{
-							server: serverName,
-							tool: tool.name,
-							...(options.context.account
-								? { account: options.context.account }
-								: {}),
-						},
-					)
-				}
-				return await renderOutput(runtimeCallOutput(result), options.context)
-			}
-		}
-		handlers[serverName] = serverHandlers
-	}
-
-	const runtime = (intent: RuntimeIntent, context: McpxContext) =>
-		requestRuntime(intent, mainPath, {
-			onEvent: renderRuntimeProgress,
-			onInput: promptForRuntimeInput,
-		}).then((result) => renderOutput(result, context))
-
-	handlers['@server'] = {
-		add: async (options: HandlerOptions<AddServerInput>) => {
-			const input = options.input
-			const name = assertServerName(input.server)
-			const discovered = addDiscoverOptions(name, input)
-			const intent: Extract<RuntimeIntent, { op: 'addServer' }> = {
-				requestId: crypto.randomUUID(),
-				op: 'addServer',
-				serverName: name,
-				transport: discovered.transport,
-			}
-			if (input.account) intent.account = assertAccountName(input.account)
-			if (discovered.transport === 'stdio') {
-				intent.command = discovered.command
-				if (discovered.args) intent.args = discovered.args
-				if (discovered.env) intent.env = discovered.env
-			} else {
-				intent.url = discovered.url
-				const bearer = discovered.bearer
-				if (bearer !== undefined)
-					intent.bearer = typeof bearer === 'string' ? [bearer] : bearer
-			}
-			return runtime(intent, options.context)
-		},
-		remove: async (options: HandlerOptions<{ server?: string }>) => {
-			const rawName = options.input.server
-			const names =
-				rawName === undefined
-					? await promptForServersToRemove(registry)
-					: parseRemoveNames(rawName)
-			return runtime(
-				{
-					requestId: crypto.randomUUID(),
-					op: 'removeServers',
-					serverNames: names,
-				},
-				options.context,
-			)
-		},
-	}
-
-	handlers['@account'] = {
-		list: async (options: HandlerOptions<{ server?: string }>) => {
-			const intent: Extract<RuntimeIntent, { op: 'listAccounts' }> = {
-				requestId: crypto.randomUUID(),
-				op: 'listAccounts',
-			}
-			if (options.input.server)
-				intent.serverName = assertServerName(options.input.server)
-			return runtime(intent, options.context)
-		},
-		add: async (
-			options: HandlerOptions<{
-				server: string
-				account: string
-				bearer?: string
-			}>,
-		) => {
-			const intent: Extract<RuntimeIntent, { op: 'addAccount' }> = {
-				requestId: crypto.randomUUID(),
-				op: 'addAccount',
-				serverName: assertServerName(options.input.server),
-				account: assertAccountName(options.input.account),
-			}
-			if (options.input.bearer) intent.bearer = options.input.bearer
-			return runtime(intent, options.context)
-		},
-		login: async (
-			options: HandlerOptions<{ server: string; account?: string }>,
-		) => {
-			const serverName = assertServerName(options.input.server)
-			const account =
-				options.input.account === undefined
-					? await promptForRotatingAccount(registry, serverName)
-					: assertAccountName(options.input.account)
-			const intent: Extract<RuntimeIntent, { op: 'loginAccount' }> = {
-				requestId: crypto.randomUUID(),
-				op: 'loginAccount',
-				serverName,
-			}
-			if (account) intent.account = account
-			return runtime(intent, options.context)
-		},
-		select: async (
-			options: HandlerOptions<{
-				server: string
-				account?: string
-				strategy?: 'round-robin' | 'random'
-			}>,
-		) => {
-			const intent: Extract<RuntimeIntent, { op: 'selectAccount' }> = {
-				requestId: crypto.randomUUID(),
-				op: 'selectAccount',
-				serverName: assertServerName(options.input.server),
-			}
-			if (options.input.account)
-				intent.account = assertAccountName(options.input.account)
-			if (options.input.strategy) intent.strategy = options.input.strategy
-			return runtime(intent, options.context)
-		},
-		remove: async (
-			options: HandlerOptions<{ server: string; account: string }>,
-		) =>
-			runtime(
-				{
-					requestId: crypto.randomUUID(),
-					op: 'removeAccount',
-					serverName: assertServerName(options.input.server),
-					account: assertAccountName(options.input.account),
-				},
-				options.context,
-			),
-	}
-
-	handlers['@daemon'] = {
-		status: async (options: HandlerOptions<Record<string, never>>) => {
-			return await renderOutput(
-				await requestRuntime(
-					{ requestId: crypto.randomUUID(), op: 'status' },
-					mainPath,
-				),
-				options.context,
-			)
-		},
-		stop: async (options: HandlerOptions<Record<string, never>>) => {
-			return await renderOutput(
-				await requestRuntime(
-					{ requestId: crypto.randomUUID(), op: 'stop' },
-					mainPath,
-					{ start: false },
-				),
-				options.context,
-			)
-		},
-		server: async (_options: HandlerOptions<Record<string, never>>) => {
-			await runDaemonServer()
-		},
-	}
-
-	handlers['@skill-install'] = async (
-		options: HandlerOptions<{ servers?: string; show?: string }>,
-	) => {
-		return await runSkillCommand(registry, cwd, options.input)
-	}
-
-	return handlers
 }
 
 // Progress goes to stderr so stdout stays the command's machine-readable result.
@@ -801,30 +813,30 @@ function runtimeCallOutput(value: unknown): unknown {
 	return response.result
 }
 
-/** The old flat registry commands; they moved under `@server` and `@account`. */
-const MOVED_COMMANDS: Record<string, string> = {
-	'@add': '@server.add',
-	'@remove': '@server.remove',
-	'@login': '@account.login',
-}
-
-/** The `account` a tool call's `--context` (or ARGC_CTX) names, if any. */
-function accountFromContext(argv: string[]): string | undefined {
-	let raw: string | undefined = process.env.ARGC_CTX
-	for (let index = 0; index < argv.length; index++) {
+/** Extract `_account` before dispatch so an unknown-tool resync uses the same account. */
+function accountOverrideFromArgv(argv: string[]): string | undefined {
+	for (let index = 1; index < argv.length; index++) {
 		const token = argv[index]!
-		if (token === '--context') raw = argv[index + 1]
-		else if (token.startsWith('--context=')) raw = token.slice(10)
+		if (token === '--_account') {
+			const next = argv[index + 1]
+			return next ? next : undefined
+		}
+		if (token.startsWith('--_account=')) {
+			const value = token.slice('--_account='.length)
+			return value ? value : undefined
+		}
+		if (token.startsWith('{')) {
+			try {
+				const parsed = JSON5.parse(token) as { _account?: unknown }
+				if (typeof parsed?._account === 'string' && parsed._account) {
+					return parsed._account
+				}
+			} catch {
+				// Let argc report malformed payload errors.
+			}
+		}
 	}
-	if (!raw) return undefined
-	try {
-		const parsed = JSON5.parse(raw) as { account?: unknown }
-		return typeof parsed?.account === 'string' && parsed.account
-			? parsed.account
-			: undefined
-	} catch {
-		return undefined
-	}
+	return undefined
 }
 
 /**
@@ -849,7 +861,7 @@ async function promptForRotatingAccount(
 	})
 	if (isCancel(choice)) {
 		cancel('Sign-in cancelled.')
-		process.exit(1)
+		throw domainError('CANCELLED', 'Sign-in cancelled.')
 	}
 	return choice
 }
@@ -902,12 +914,11 @@ function normalizeStringList(
 }
 
 export const __test = {
-	buildServerRouter,
 	buildRouter,
-	buildHandlers,
 	describeServer,
 	describeTool,
 	addDiscoverOptions,
+	accountOverrideFromArgv,
 }
 
 async function promptForServersToRemove(
@@ -943,7 +954,7 @@ async function promptForServersToRemove(
 
 	if (isCancel(result)) {
 		cancel('Removal cancelled.')
-		process.exit(1)
+		throw domainError('CANCELLED', 'Removal cancelled.')
 	}
 
 	return result.map((name) => assertServerName(name))

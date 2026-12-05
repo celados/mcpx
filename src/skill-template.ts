@@ -111,7 +111,7 @@ mcpx <server>.<tool> @payload.yaml
 \`\`\`
 
 - Field values are always literal (no per-field \`-\` or \`@path\`). Quote YAML scalars that would retype (\`'1.10'\`, \`'012'\`, \`'true'\`).
-- Default output is agent-optimized YAML (media saved as \`file saved <path>\`). Pass \`--context "{ output: 'raw' }"\` only when exact server output matters.
+- Default output is agent-optimized YAML (media saved as \`file saved <path>\`). Pass \`_output: 'raw'\` in the input object (or \`--_output raw\`) only when exact server output matters.
 - Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @skill references/notifications.md\`.
 
 Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry and account management (\`@server.*\`, \`@account.*\`) or \`mcpxd\` troubleshooting, run \`mcpx @skill\`.
@@ -245,7 +245,7 @@ mcpx @account.login "{ server: '<server>' }"
 \`\`\`
 
 A server may hold several accounts (\`mcpx @account.list "{ server: '<server>' }"\`).
-To run one call as a specific account, add \`--context "{ account: '<account>' }"\`;
+To run one call as a specific account, include \`_account: '<account>'\` in the tool call input (or \`--_account <account>\`);
 change the server's default only when the user asks (\`@account.select\`).
 
 If the current session is not a TTY, ask the user to run it in their terminal.

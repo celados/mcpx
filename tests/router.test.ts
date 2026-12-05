@@ -1,6 +1,73 @@
+import { createCli, inspect, verify } from '@celados/argc'
 import { describe, expect, it } from 'bun:test'
 
-import { __test } from '../src/router'
+import type { RegistryView } from '../src/skill-command'
+
+import { __test, buildRouter } from '../src/router'
+
+function buildLargeRegistry(
+	serverCount: number,
+	toolsPerServer: number,
+): RegistryView {
+	const servers: RegistryView['servers'] = {}
+	for (let s = 1; s <= serverCount; s++) {
+		const serverName = `srv-${s}`
+		const tools = Array.from({ length: toolsPerServer }, (_, index) => {
+			const n = index + 1
+			return {
+				name: `tool_${n}`,
+				commandName: `tool_${n}`,
+				description: `Run tool ${n} on ${serverName}`,
+				inputSchema: {
+					type: 'object',
+					properties: {
+						query: { type: 'string', description: 'Search query' },
+						limit: { type: 'integer', description: 'Max rows' },
+					},
+					required: n % 2 === 0 ? ['query'] : [],
+				},
+			}
+		})
+		servers[serverName] = {
+			url: `https://${serverName}.example.test/mcp`,
+			description: `Synthetic MCP server ${s}.`,
+			auth: { kind: 'none' },
+			tools,
+		}
+	}
+	return { servers }
+}
+
+async function captureCliRun(
+	router: ReturnType<typeof buildRouter>,
+	argv: string[],
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+	let stdout = ''
+	let stderr = ''
+	const origStdout = process.stdout.write.bind(process.stdout)
+	const origStderr = process.stderr.write.bind(process.stderr)
+	process.stdout.write = ((chunk: string | Uint8Array) => {
+		stdout +=
+			typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+		return true
+	}) as typeof process.stdout.write
+	process.stderr.write = ((chunk: string | Uint8Array) => {
+		stderr +=
+			typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+		return true
+	}) as typeof process.stderr.write
+	try {
+		const app = createCli(router, {
+			name: 'mcpx',
+			version: '0.0.0-test',
+		})
+		const exitCode = await app.run(argv)
+		return { exitCode, stdout, stderr }
+	} finally {
+		process.stdout.write = origStdout
+		process.stderr.write = origStderr
+	}
+}
 
 describe('router', () => {
 	it('keeps mcpx control commands under the @ namespace', () => {
@@ -14,6 +81,151 @@ describe('router', () => {
 			'@server',
 			'@skill-install',
 		])
+	})
+
+	it('passes argc verify() for static control commands and dynamic MCP tools', async () => {
+		const emptyRouter = buildRouter({ servers: {} })
+		const emptyResult = await verify(emptyRouter, { name: 'mcpx' })
+		// 10 declarative control commands (@server.* 2 + @account.* 5 + @daemon.{status,stop} 2 + @skill-install 1); @daemon.server is raw.
+		expect(emptyResult.commands).toBe(10)
+
+		const registry: RegistryView = {
+			servers: {
+				posthog: {
+					url: 'https://mcp.posthog.com/mcp',
+					description: 'PostHog analytics.',
+					auth: { kind: 'none' },
+					tools: [
+						{
+							name: 'query-run',
+							commandName: 'query-run',
+							description: 'Run a HogQL query',
+							inputSchema: {
+								type: 'object',
+								properties: {
+									query: { type: 'string' },
+								},
+								required: ['query'],
+							},
+						},
+					],
+				},
+			},
+		}
+		const dynamicRouter = buildRouter(registry)
+		const dynamicResult = await verify(dynamicRouter, { name: 'mcpx' })
+		expect(dynamicResult.commands).toBe(11)
+	})
+
+	it('folds low-frequency control groups and hides @daemon.server in bare @schema', () => {
+		const router = buildRouter({
+			servers: {
+				sentry: {
+					url: 'https://mcp.sentry.dev/mcp',
+					description: 'Search and triage Sentry issues.',
+					auth: { kind: 'none' },
+					tools: [
+						{
+							name: 'list_issues',
+							commandName: 'list_issues',
+							description: 'List recent issues',
+							inputSchema: {
+								type: 'object',
+								properties: {
+									project: { type: 'string' },
+								},
+							},
+						},
+					],
+				},
+			},
+		})
+
+		const bare = inspect(router, undefined, { name: 'mcpx' })
+		expect(bare).toContain('### sentry.list_issues')
+		expect(bare).toContain('### @server.* 2')
+		expect(bare).toContain('### @account.* 5')
+		expect(bare).toContain('### @daemon.* 2')
+		expect(bare).toContain('@skill-install')
+		expect(bare).not.toContain('@daemon.server')
+
+		const daemonSlice = inspect(router, '@daemon.*', { name: 'mcpx' })
+		expect(daemonSlice).toContain('### @daemon.status')
+		expect(daemonSlice).toContain('### @daemon.stop')
+		expect(daemonSlice).not.toContain('@daemon.server')
+
+		const exactHidden = inspect(router, '@daemon.server', { name: 'mcpx' })
+		expect(exactHidden).toContain('### @daemon.server')
+	})
+
+	it('scales cleanly to 600+ commands for verify, @schema, and @search', async () => {
+		const registry = buildLargeRegistry(15, 45)
+		const startBuild = performance.now()
+		const router = buildRouter(registry)
+		const buildMs = performance.now() - startBuild
+
+		const startVerify = performance.now()
+		const verified = await verify(router, { name: 'mcpx' })
+		const verifyMs = performance.now() - startVerify
+		expect(verified.commands).toBe(15 * 45 + 10)
+
+		const startBare = performance.now()
+		const bare = inspect(router, undefined, { name: 'mcpx' })
+		const bareMs = performance.now() - startBare
+		expect(bare).toContain('srv-1')
+		expect(bare).toContain('srv-15')
+		expect(bare).toContain('@server')
+
+		const startSlice = performance.now()
+		const slice = inspect(router, 'srv-7.tool_42', { name: 'mcpx' })
+		const sliceMs = performance.now() - startSlice
+		expect(slice).toContain('### srv-7.tool_42')
+		expect(slice).toContain('_output')
+		expect(slice).toContain('_account')
+
+		const startSearch = performance.now()
+		const search = await captureCliRun(router, [
+			'@search',
+			'tool_42',
+			'--in',
+			'srv-7',
+		])
+		const searchMs = performance.now() - startSearch
+		expect(search.exitCode).toBe(0)
+		expect(search.stdout).toContain('srv-7.tool_42')
+
+		// Generous sanity bounds so CI noise never flakes while catching regressions.
+		expect(buildMs).toBeLessThan(2_000)
+		expect(verifyMs).toBeLessThan(5_000)
+		expect(bareMs).toBeLessThan(2_000)
+		expect(sliceMs).toBeLessThan(2_000)
+		expect(searchMs).toBeLessThan(2_000)
+	})
+
+	it('extracts _account overrides from JSON5 and flag argv tokens', () => {
+		expect(
+			__test.accountOverrideFromArgv([
+				'higgsfield.generate',
+				"{ prompt: 'cat', _account: 'b' }",
+			]),
+		).toBe('b')
+		expect(
+			__test.accountOverrideFromArgv([
+				'higgsfield.generate',
+				'--_account',
+				'work',
+			]),
+		).toBe('work')
+		expect(
+			__test.accountOverrideFromArgv([
+				'higgsfield.generate',
+				'--_account=personal',
+			]),
+		).toBe('personal')
+		expect(
+			__test.accountOverrideFromArgv(['higgsfield.generate', '{ malformed']),
+		).toBeUndefined()
+		expect(__test.accountOverrideFromArgv(['@daemon.status'])).toBeUndefined()
 	})
 
 	it('describes server groups by what the server says it is for', () => {
