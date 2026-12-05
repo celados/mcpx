@@ -26,16 +26,13 @@ export function assignCommandNames(toolNames: string[]): Map<string, string> {
 	for (const toolName of toolNames) {
 		const base = toCommandName(toolName)
 		const existing = seen.get(base)
-		if (!existing) {
+		if (existing === undefined) {
 			seen.set(base, toolName)
 			result.set(toolName, base)
 			continue
 		}
 
-		if (existing === toolName) {
-			result.set(toolName, base)
-			continue
-		}
+		if (existing === toolName) continue
 
 		throw new Error(
 			`Tool names "${existing}" and "${toolName}" both map to CLI command "${base}". Rename or filter one of them before adding this server.`,

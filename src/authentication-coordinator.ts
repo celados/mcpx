@@ -40,7 +40,6 @@ type ActiveFlow<T> = {
 	controller: AbortController
 	waiters: Map<string, Waiter>
 	timer: Timer
-	finished: boolean
 	flow: AuthenticationFlow<T>
 	progress?: AuthenticationProgress
 	run?: Promise<void>
@@ -107,7 +106,16 @@ export class AuthenticationCoordinator {
 			},
 		)
 		// Register the first waiter before starting code that may throw synchronously.
-		if (created) entry.run = this.#runFlow(identity, entry)
+		// If the sole caller already disconnected during subscription, tear down
+		// the unstarted flow instead of launching `flow.start()`.
+		if (created) {
+			if (entry.waiters.size === 0) {
+				this.#running.delete(entry as ActiveFlow<unknown>)
+				clearTimeout(entry.timer)
+			} else {
+				entry.run = this.#runFlow(identity, entry)
+			}
+		}
 		return waiterPromise
 	}
 
@@ -153,7 +161,6 @@ export class AuthenticationCoordinator {
 			controller,
 			waiters: new Map(),
 			timer,
-			finished: false,
 			flow,
 		}
 	}
@@ -165,17 +172,18 @@ export class AuthenticationCoordinator {
 				entry.controller.signal,
 				(request) => this.#requestInput(entry, request),
 				(progress) => {
-					if (entry.finished) return
 					entry.progress = progress
 					for (const waiter of entry.waiters.values())
 						notifyProgress(waiter, progress)
 				},
 			)
+			if (entry.controller.signal.aborted) {
+				throw entry.controller.signal.reason
+			}
 			await entry.flow.persist(value)
 		} catch (error) {
 			failure = authenticationError(error)
 		} finally {
-			entry.finished = true
 			this.#running.delete(entry as ActiveFlow<unknown>)
 			clearTimeout(entry.timer)
 			if (this.#flows.get(identity) === entry) this.#flows.delete(identity)
@@ -221,8 +229,8 @@ export class AuthenticationCoordinator {
 		if (!entry.waiters.delete(waiter.caller.id)) return
 		waiter.unsubscribe()
 		waiter.resolve({ status: 'disconnected' })
-		if (entry.waiters.size === 0 && !entry.finished) {
-			if (this.#flows.get(identity) === entry) this.#flows.delete(identity)
+		if (entry.waiters.size === 0) {
+			this.#flows.delete(identity)
 			entry.controller.abort(
 				new AuthenticationCancelled(
 					'Authentication Flow lost its final caller.',
