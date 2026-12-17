@@ -35,13 +35,13 @@ function mcpxSkillPath(cwd: string): string {
 	return path.join(mcpxSkillDir(cwd), 'SKILL.md')
 }
 
-export function buildSchemaSelector(servers: string[]): string {
+/** The `@doc.peek` address of the servers' tool lists in `commands.md`. */
+export function buildServersDocRef(servers: string[]): string {
 	if (servers.length === 0) {
 		throw new Error('Select at least one MCP server.')
 	}
-	// Naming a group shows one folded line; `.*` lists its tools.
-	if (servers.length === 1) return `${servers[0]!}.*`
-	return `{${servers.join(',')}}.*`
+	if (servers.length === 1) return `commands.md::${servers[0]!}`
+	return `commands.md::{${servers.join(',')}}`
 }
 
 export function buildMcpxSkillMarkdown(
@@ -49,7 +49,7 @@ export function buildMcpxSkillMarkdown(
 	options: SkillMarkdownOptions = {},
 ): string {
 	const projectLocal = options.projectLocal ?? true
-	const selector = buildSchemaSelector(servers)
+	const docRef = buildServersDocRef(servers)
 	const first = servers[0]!
 	const serverList = servers.map((server) => `- ${server}`).join('\n')
 	const description = projectLocal
@@ -72,24 +72,19 @@ ${serverList}
 
 ## Discover
 
-Inspect the ${scope} tool surface before calling tools:
+List the ${scope} servers' tools, one line each with its description:
 
 \`\`\`bash
-mcpx @schema '${selector}'
+mcpx @doc.peek '${docRef}'
 \`\`\`
 
-A selector is the call path itself; quote any with \`*\` or \`{\`:
+Then read the full input of the tool you picked before calling it:
 
-- \`'${first}.*'\` lists one server's tools with their signatures
-- \`${first}.<tool>\` shows one tool
-- \`'${first}.{tool-a,tool-b}'\` shows a shortlist
-- \`'${first}.*keyword*'\` matches tool names by glob
+\`\`\`bash
+mcpx ${first}.<tool> --help
+\`\`\`
 
-Don't know the tool name? Search by regex (every pattern matches):
-\`mcpx @search <pattern…> --in ${first}\`.
-
-Follow the schema's \`status:\` line: if it says fully shown, call the tool
-directly; otherwise run the \`next:\` it gives or a narrower selector.
+Comparing a few candidates: \`mcpx @doc.peek 'commands.md::{${first}.<tool-a>,${first}.<tool-b>}'\`.
 
 ## Call
 
@@ -112,9 +107,9 @@ mcpx <server>.<tool> @payload.yaml
 
 - Field values are always literal (no per-field \`-\` or \`@path\`). Quote YAML scalars that would retype (\`'1.10'\`, \`'012'\`, \`'true'\`).
 - Default output is agent-optimized YAML (media saved as \`file saved <path>\`). Pass \`_output: 'raw'\` in the input object (or \`--_output raw\`) only when exact server output matters.
-- Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @skill references/notifications.md\`.
+- Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @doc.toc notifications.md\`.
 
-Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry and account management (\`@server.*\`, \`@account.*\`) or \`mcpxd\` troubleshooting, run \`mcpx @skill\`.
+Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry and account management (\`@server.*\`, \`@account.*\`) or \`mcpxd\` troubleshooting, start at \`mcpx --help\` and \`mcpx @doc.list\`.
 ${troubleshooting}`
 }
 
@@ -219,12 +214,13 @@ recipe below.
 ## Diagnose
 
 \`\`\`bash
-mcpx @schema
+mcpx @doc.toc commands.md
 \`\`\`
 
 If that command is missing, read [install.md](install.md) first. Otherwise
-compare the \`## <server>.*\` groups against the project-approved servers in
-\`SKILL.md\` (or probe one directly with \`mcpx @schema <server>\`).
+compare the listed \`<server>.*\` groups against the project-approved servers in
+\`SKILL.md\` (or probe one directly with \`mcpx <server> --help\`; an absent
+server answers \`UNKNOWN_COMMAND\`).
 
 ## Register missing servers
 
@@ -250,8 +246,8 @@ change the server's default only when the user asks (\`@account.select\`).
 
 If the current session is not a TTY, ask the user to run it in their terminal.
 
-Once \`mcpx @schema <server>\` succeeds for each needed server, return to the
-skill.
+Once \`mcpx <server> --help\` lists the tools of each needed server, return to
+the skill.
 `
 }
 

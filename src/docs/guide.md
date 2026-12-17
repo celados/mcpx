@@ -1,30 +1,42 @@
+---
+type: Guide
+title: mcpx usage guide
+description: How to find, call and troubleshoot the user's registered MCP server tools through mcpx, and which registry, account and daemon operations are the user's to run.
+---
+
 # mcpx
 
 Acts as the user's global MCP registry (`~/.agents/mcpx/state-v2/`): every registered server (PostHog, Sentry, Cloudflare, ...) is mounted as a command group `<server>`, and each MCP tool is `<server>.<tool>`.
 
-The surface depends on the registry, so read only the slice you need. A selector is the call path itself; quote any with `*` or `{`: a server's tools with `mcpx @schema '<server>.*'`, one tool with `mcpx @schema <server>.<tool>`, a shortlist with `mcpx @schema '<server>.{a,b,c}'`, names by glob with `'<server>.*keyword*'`. Bare `mcpx @schema` lists the servers, one line each. Don't know the tool name: `mcpx @search <pattern…> [--in <server>]` (regex; every pattern matches). Deeper material: `mcpx @skill references/<file>`.
+The command surface depends on the registry, so read only the slice you need. `commands.md` is projected from the live registry:
+
+- `mcpx @doc.toc commands.md` — every server and mcpx command, one line each.
+- `mcpx @doc.peek 'commands.md::<server>'` — one server's tools, one line each with its description.
+- `mcpx @doc.peek 'commands.md::{<server>.<a>,<server>.<b>}'` — a shortlist.
+- `mcpx <server>.<tool> --help` — one tool's full input contract.
 
 ## Everywhere
 
 - Registration and OAuth are human-owned. If a needed server is missing or unauthenticated, stop and ask the user. Don't hand-edit files under `~/.agents/mcpx/state-v2/` unless they ask for registry surgery.
 - Default output is agent-optimized (YAML for structured content, text passed through, media saved as `file saved <path>`). Pass `_output: 'raw'` in the input object (or `--_output raw`) only when exact server output matters.
+- Errors arrive under `$mcpx.error` with an UPPER_SNAKE `code`, a `message` and, when there is one, a `hint` to run next. A usage error (wrong path, input the schema rejects) is printed on stdout with exit 64; a failed call goes to stderr with exit 1.
 
-## Approaching a server — `'<server>.*'`
+## Approaching a server
 
-1. Pick the likely server from the request and run `mcpx @schema '<server>.*'`, or `mcpx @search <pattern…> --in <server>` (regex; e.g. `'issue|bug'`) when the request names an intent rather than a tool.
-2. Follow the schema's `status:` line: if it says fully shown, call the tool; if only an outline, run its `next:` or narrow to the candidate tools with `'<server>.{a,b}'`.
+1. Pick the likely server from the request. `mcpx @doc.toc commands.md` lists the servers and their tool counts when you don't know which one.
+2. Run `mcpx @doc.peek 'commands.md::<server>'` and pick the tool from its descriptions; when only one or two tools look right, confirm the input with `mcpx <server>.<tool> --help`.
 
 ## Calling a tool — `<server>.<tool>`
 
 - Call as `mcpx <server>.<tool> "<object>"`, or omit the object when the tool takes no arguments (defaults to `{}`). The object is the complete tool input: one quoted token, or the whole object as YAML/JSON5 from `@file` or stdin (`-`).
 - Put multi-line text in a quoted heredoc (`- <<'EOF'`) with `|` block scalars. Field values are literal: no field takes `-` or `@path`. Quote scalars YAML would retype (`'1.10'`, `'012'`, `'true'`). A file or stdin starting with `{` is read as JSON5.
-- Tool results may include `$notifications` (progress, server events). Ignore them unless the task depends on them; format and special cases: `mcpx @skill references/notifications.md`.
+- Tool results may include `$notifications` (progress, server events). Ignore them unless the task depends on them; format and special cases are in `mcpx @doc.toc notifications.md`.
 
-## Registering servers — `'@server.*'`
+## Registering servers — `@server.*`
 
-Only when the user asks. After `@server.add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ server: '<server>' }` to `@server.remove` non-interactively (omitting `server` prompts on TTY).
+Only when the user asks. After `@server.add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ server: '<server>' }` to `@server.remove` non-interactively (omitting `server` prompts on TTY). Signatures: `mcpx @doc.peek 'commands.md::@server'`.
 
-## Accounts — `'@account.*'`
+## Accounts — `@account.*`
 
 A server can hold several named accounts (credentials); `mcpx @account.list "{ server: '<server>' }"` shows them, their health and the selection (`pinned (<account>)`, `round-robin`, `random`). On a multi-account server, results and errors carry `$account: <name>`.
 
@@ -36,10 +48,10 @@ A server can hold several named accounts (credentials); `mcpx @account.list "{ s
 
 When the user wants a project to expose only an approved set of servers, `mcpx @skill-install "{ servers: 'posthog,sentry' }"` writes `.agents/skills/mcpx-servers/` (distinct from `mcpx`'s own skill; includes router plus install and server-recovery references). Always pass `servers` non-interactively (omitting it prompts on TTY). `{ show: 'sentry' }` prints a one-server skill to stdout without writing files. It does not replace `@server.add`.
 
-## Daemon — `'@daemon.*'`
+## Daemon — `@daemon.*`
 
-`mcpxd` keeps sessions warm and is normally invisible. For stuck sessions, surprising eviction or schema drift read `mcpx @skill references/daemon.md` before filing an issue.
+`mcpxd` keeps sessions warm and is normally invisible. For stuck sessions, surprising eviction or schema drift read `mcpx @doc.toc daemon.md` before filing an issue.
 
 ## Feedback
 
-Capture the exact command, selector, input and structured error, then `gh issue create -R celados/mcpx --title "bug: <summary>" --body "<repro>"`.
+Capture the exact command, input and the `$mcpx.error` block, then `gh issue create -R celados/mcpx --title "bug: <summary>" --body "<repro>"`.

@@ -102,20 +102,22 @@ The command accepts exactly one input object: inline JSON5, or the whole object
 from `@file` / `-` stdin as YAML (JSON5 when it starts with `{`). Field values
 are literal; there is no per-field `-` / `@path`.
 
-## Discover Schemas
+## Discover Tools
 
-A selector is the call path itself. Quote any that holds `*` or `{`:
+`commands.md` is projected from the live registry; the guides beside it are
+compiled into the binary:
 
 ```bash
-mcpx @schema                              # one line per server (whole tree when small)
-mcpx @schema 'posthog.*'                  # one server's tools, with signatures
-mcpx @schema '{posthog,sentry}.*'         # several servers
-mcpx @schema 'sentry.find_*'              # tool names by glob
-mcpx @schema '@account.*'                 # internal mcpx commands
-mcpx @search 'edit|trim' timeline --in higgsfield  # by regex (every pattern matches)
+mcpx --help                                         # world view, docs, commands
+mcpx @doc.list                                      # guides + commands.md
+mcpx @doc.toc commands.md                           # one line per server / command
+mcpx @doc.peek 'commands.md::posthog'               # one server's tools
+mcpx @doc.peek 'commands.md::{posthog,sentry}'      # several servers
+mcpx @doc.peek 'commands.md::@account'              # internal mcpx commands
+mcpx sentry.find_issues --help                      # one tool's full input
 ```
 
-mcpx caches discovered tool schemas so commands and `@schema` answer without
+mcpx caches discovered tool schemas so commands and `@doc` answer without
 asking the server. The cache is a hint, not the authority, and repairs itself
 ([ADR 0011](docs/adr/0011-the-schema-cache-is-a-hint-kept-fresh-in-the-background.md)):
 
@@ -146,7 +148,6 @@ mcpx @account.remove "{ server: '<server>', account: '<name>' }"
 mcpx @daemon.status
 mcpx @daemon.stop
 mcpx @daemon.server
-mcpx @skill
 mcpx @skill-install
 ```
 
@@ -298,8 +299,9 @@ This writes:
 .agents/skills/mcpx-servers/references/servers.md
 ```
 
-The generated skill instructs agents to discover tools with focused schema
-selectors and call MCP tools through mcpx. A Troubleshooting section at the
+The generated skill instructs agents to discover tools with
+`mcpx @doc.peek 'commands.md::<server>'` and `<server>.<tool> --help`, and call
+MCP tools through mcpx. A Troubleshooting section at the
 bottom points collaborators at install and server-setup references so their
 agent can recover when `mcpx` is missing or a listed server is not registered.
 
@@ -310,9 +312,12 @@ skill to stdout:
 mcpx @skill-install "{ show: 'sentry' }"
 ```
 
-## Skill
+## Docs
 
-General mcpx skill definition lives at `src/index.md` (served by `mcpx @skill`).
+The `--help` summary lives in `src/router.ts` (`MCPX_SUMMARY`, ≤ 1.5 KB). The
+guides served by `mcpx @doc.*` are `src/docs/*.md` (OKF frontmatter with a
+`description:`), compiled into the bundle by the `src/docs.embed.ts` Bun macro.
+`commands.md` is not a file: argc projects it from the registry at run time.
 
 ## License
 

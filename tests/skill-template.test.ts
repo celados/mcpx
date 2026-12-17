@@ -7,22 +7,22 @@ import {
 	buildAddCommand,
 	buildInstallReferenceMarkdown,
 	buildMcpxSkillMarkdown,
-	buildSchemaSelector,
+	buildServersDocRef,
 	buildServersReferenceMarkdown,
 	parseMcpxSkillServers,
 	writeMcpxSkill,
 } from '../src/skill-template'
 
 describe('mcpx skill template', () => {
-	it('builds argc schema selectors for selected servers', () => {
-		expect(buildSchemaSelector(['posthog'])).toBe('posthog.*')
-		expect(buildSchemaSelector(['posthog', 'sentry'])).toBe(
-			'{posthog,sentry}.*',
+	it('builds @doc.peek addresses for selected servers', () => {
+		expect(buildServersDocRef(['posthog'])).toBe('commands.md::posthog')
+		expect(buildServersDocRef(['posthog', 'sentry'])).toBe(
+			'commands.md::{posthog,sentry}',
 		)
-		expect(buildSchemaSelector(['cf-docs'])).toBe('cf-docs.*')
-		expect(buildSchemaSelector(['cf-docs', 'sentry'])).toBe(
-			'{cf-docs,sentry}.*',
+		expect(buildServersDocRef(['cf-docs', 'sentry'])).toBe(
+			'commands.md::{cf-docs,sentry}',
 		)
+		expect(() => buildServersDocRef([])).toThrow()
 	})
 
 	it('writes a project-local mcpx skill with troubleshooting references', async () => {
@@ -61,13 +61,17 @@ describe('mcpx skill template', () => {
 		expect(content).toContain(
 			'description: "Use this project\'s approved MCP servers through mcpx: posthog, sentry. Trigger when inspecting or operating services backed by these servers."',
 		)
-		expect(content).toContain("mcpx @schema '{posthog,sentry}.*'")
-		expect(content).toContain("`'posthog.{tool-a,tool-b}'`")
-		expect(content).toContain('mcpx @search <pattern…> --in posthog')
+		expect(content).toContain("mcpx @doc.peek 'commands.md::{posthog,sentry}'")
+		expect(content).toContain('mcpx posthog.<tool> --help')
+		expect(content).toContain(
+			"`mcpx @doc.peek 'commands.md::{posthog.<tool-a>,posthog.<tool-b>}'`",
+		)
 		expect(content).toContain("mcpx <server>.<tool> '<object>'")
 		expect(content).toContain('mcpx <server>.<tool> @payload.yaml')
 		expect(content).toContain("mcpx <server>.<tool> - <<'EOF'")
-		expect(content).toContain('mcpx @skill references/notifications.md')
+		expect(content).toContain('mcpx @doc.toc notifications.md')
+		expect(content).toContain('mcpx --help')
+		expect(content).not.toMatch(/@schema|@search|mcpx @skill\b(?!-)/)
 		expect(content).toContain('## Troubleshooting')
 		expect(content).toContain('references/install.md')
 		expect(content).toContain('references/servers.md')
@@ -75,7 +79,9 @@ describe('mcpx skill template', () => {
 		expect(install).toContain(
 			'https://raw.githubusercontent.com/celados/mcpx/main/install.sh',
 		)
-		expect(servers).toContain('mcpx @schema')
+		expect(servers).toContain('mcpx @doc.toc commands.md')
+		expect(servers).toContain('mcpx <server> --help')
+		expect(servers).not.toMatch(/@schema|@search/)
 		expect(servers).toContain(
 			`mcpx @server.add '{"server":"posthog","url":"https://mcp.posthog.com/mcp","bearer":"env:POSTHOG_TOKEN"}'`,
 		)
@@ -93,8 +99,8 @@ describe('mcpx skill template', () => {
 		expect(content).toContain('servers: ["slack"]')
 		expect(content).toContain('configured MCP servers')
 		expect(content).not.toContain('project-approved MCP servers')
-		expect(content).toContain("mcpx @schema 'slack.*'")
-		expect(content).toContain("`'slack.{tool-a,tool-b}'`")
+		expect(content).toContain("mcpx @doc.peek 'commands.md::slack'")
+		expect(content).toContain('mcpx slack.<tool> --help')
 		expect(content).not.toContain('posthog')
 		expect(content).not.toContain('## Troubleshooting')
 		expect(content).not.toContain('references/install.md')

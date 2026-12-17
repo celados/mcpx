@@ -1,3 +1,4 @@
+import { domainError } from '@celados/argc'
 import { cancel, isCancel, multiselect } from '@clack/prompts'
 
 import type { RuntimeRegistrySnapshot } from './runtime-stores'
@@ -23,14 +24,18 @@ export async function runSkillCommand(
 ): Promise<string> {
 	const availableServers = Object.keys(registry.servers).sort()
 	if (availableServers.length === 0) {
-		throw new Error(
-			`No MCP servers are registered. Run mcpx @server.add "{ server: '<name>', url: '<url>' }" first.`,
-		)
+		throw domainError('NO_SERVERS', 'No MCP servers are registered.', {
+			hint: `mcpx @server.add "{ server: '<name>', url: '<url>' }"`,
+		})
 	}
 
 	if (input.show !== undefined) {
 		if (input.servers !== undefined) {
-			throw new Error('--show cannot be combined with --servers.')
+			throw domainError(
+				'CONFLICTING_INPUT',
+				'show cannot be combined with servers.',
+				{ hint: 'mcpx @skill-install --help' },
+			)
 		}
 		const server = normalizeShownServer(input.show, availableServers)
 		return buildMcpxSkillMarkdown([server], { projectLocal: false })
@@ -88,13 +93,19 @@ function normalizeSelectedServers(
 		.filter(Boolean)
 
 	if (selected.length === 0) {
-		throw new Error('Select at least one MCP server.')
+		throw domainError('SERVER_REQUIRED', 'Select at least one MCP server.', {
+			hint: `mcpx @skill-install "{ servers: '<server>,<server>' }"`,
+		})
 	}
 
 	const available = new Set(availableServers)
 	const unknown = selected.filter((server) => !available.has(server))
 	if (unknown.length > 0) {
-		throw new Error(`Unknown MCP server(s): ${unknown.join(', ')}`)
+		throw domainError(
+			'UNKNOWN_SERVER',
+			`Unknown MCP server(s): ${unknown.join(', ')}`,
+			{ servers: unknown, hint: 'mcpx @doc.toc commands.md' },
+		)
 	}
 
 	return [...new Set(selected)].sort()
@@ -106,12 +117,19 @@ function normalizeShownServer(
 ): string {
 	const server = value.trim()
 	if (server.length === 0 || server.includes(',')) {
-		throw new Error('Select exactly one MCP server for --show.')
+		throw domainError(
+			'SERVER_REQUIRED',
+			'Select exactly one MCP server for show.',
+			{ hint: `mcpx @skill-install "{ show: '<server>' }"` },
+		)
 	}
 
 	const available = new Set(availableServers)
 	if (!available.has(server)) {
-		throw new Error(`Unknown MCP server: ${server}`)
+		throw domainError('UNKNOWN_SERVER', `Unknown MCP server: ${server}`, {
+			servers: [server],
+			hint: 'mcpx @doc.toc commands.md',
+		})
 	}
 	return server
 }

@@ -1,9 +1,9 @@
-import { createCli, inspect, verify } from '@celados/argc'
+import { verify } from '@celados/argc'
 import { describe, expect, it } from 'bun:test'
 
 import type { RegistryView } from '../src/skill-command'
 
-import { __test, buildRouter } from '../src/router'
+import { __test, buildRouter, createMcpxCli } from '../src/router'
 
 function buildLargeRegistry(
 	serverCount: number,
@@ -46,22 +46,27 @@ async function captureCliRun(
 	let stderr = ''
 	const origStdout = process.stdout.write.bind(process.stdout)
 	const origStderr = process.stderr.write.bind(process.stderr)
-	process.stdout.write = ((chunk: string | Uint8Array) => {
-		stdout +=
-			typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-		return true
+	// argc 14+ writes usage errors through the write callback: call it.
+	const capture =
+		(append: (text: string) => void) =>
+		(chunk: string | Uint8Array, ...rest: unknown[]) => {
+			append(
+				typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
+			)
+			const callback = rest.find((arg) => typeof arg === 'function') as
+				| (() => void)
+				| undefined
+			callback?.()
+			return true
+		}
+	process.stdout.write = capture((text) => {
+		stdout += text
 	}) as typeof process.stdout.write
-	process.stderr.write = ((chunk: string | Uint8Array) => {
-		stderr +=
-			typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-		return true
+	process.stderr.write = capture((text) => {
+		stderr += text
 	}) as typeof process.stderr.write
 	try {
-		const app = createCli(router, {
-			name: 'mcpx',
-			version: '0.0.0-test',
-		})
-		const exitCode = await app.run(argv)
+		const exitCode = await createMcpxCli(router).run(argv)
 		return { exitCode, stdout, stderr }
 	} finally {
 		process.stdout.write = origStdout
@@ -117,88 +122,131 @@ describe('router', () => {
 		expect(dynamicResult.commands).toBe(11)
 	})
 
-	it('folds low-frequency control groups and hides @daemon.server in bare @schema', () => {
-		const router = buildRouter({
-			servers: {
-				sentry: {
-					url: 'https://mcp.sentry.dev/mcp',
-					description: 'Search and triage Sentry issues.',
-					auth: { kind: 'none' },
-					tools: [
-						{
-							name: 'list_issues',
-							commandName: 'list_issues',
-							description: 'List recent issues',
-							inputSchema: {
-								type: 'object',
-								properties: {
-									project: { type: 'string' },
+	it('folds low-frequency control groups and hides @daemon.server in commands.md', async () => {
+		const router = () =>
+			buildRouter({
+				servers: {
+					sentry: {
+						url: 'https://mcp.sentry.dev/mcp',
+						description: 'Search and triage Sentry issues.',
+						auth: { kind: 'none' },
+						tools: [
+							{
+								name: 'list_issues',
+								commandName: 'list_issues',
+								description: 'List recent issues',
+								inputSchema: {
+									type: 'object',
+									properties: {
+										project: { type: 'string' },
+									},
 								},
 							},
-						},
-					],
+						],
+					},
 				},
-			},
-		})
+			})
 
-		const bare = inspect(router, undefined, { name: 'mcpx' })
-		expect(bare).toContain('### sentry.list_issues')
-		expect(bare).toContain('### @server.* 2')
-		expect(bare).toContain('### @account.* 5')
-		expect(bare).toContain('### @daemon.* 2')
-		expect(bare).toContain('@skill-install')
-		expect(bare).not.toContain('@daemon.server')
+		const toc = await captureCliRun(router(), ['@doc.toc', 'commands.md'])
+		expect(toc.exitCode).toBe(0)
+		expect(toc.stdout).toContain('`sentry.list_issues`')
+		expect(toc.stdout).toContain('`@server.*` (2)')
+		expect(toc.stdout).toContain('`@account.*` (5)')
+		expect(toc.stdout).toContain('`@daemon.*` (2)')
+		expect(toc.stdout).toContain('`@skill-install`')
+		expect(toc.stdout).not.toContain('@daemon.server')
 
-		const daemonSlice = inspect(router, '@daemon.*', { name: 'mcpx' })
-		expect(daemonSlice).toContain('### @daemon.status')
-		expect(daemonSlice).toContain('### @daemon.stop')
-		expect(daemonSlice).not.toContain('@daemon.server')
+		const daemon = await captureCliRun(router(), [
+			'@doc.peek',
+			'commands.md::@daemon',
+		])
+		expect(daemon.exitCode).toBe(0)
+		expect(daemon.stdout).toContain('`@daemon.status`')
+		expect(daemon.stdout).toContain('`@daemon.stop`')
+		expect(daemon.stdout).not.toContain('@daemon.server')
 
-		const exactHidden = inspect(router, '@daemon.server', { name: 'mcpx' })
-		expect(exactHidden).toContain('### @daemon.server')
-
-		const skillSlice = inspect(router, '@skill-install', { name: 'mcpx' })
-		expect(skillSlice).toContain('### @skill-install')
-		expect(skillSlice).not.toContain('_output')
+		const skill = await captureCliRun(router(), ['@skill-install', '--help'])
+		expect(skill.exitCode).toBe(0)
+		expect(skill.stdout).toContain('`mcpx @skill-install`')
+		expect(skill.stdout).not.toContain('_output')
 	})
 
-	it('scales cleanly to 600+ commands for cold @schema, @search, and verify', async () => {
+	it('serves the static guides beside the projected commands.md', async () => {
+		const router = () =>
+			buildRouter({
+				servers: {
+					sentry: {
+						url: 'https://mcp.sentry.dev/mcp',
+						auth: { kind: 'none' },
+						tools: [
+							{
+								name: 'list_issues',
+								commandName: 'list_issues',
+								inputSchema: { type: 'object' },
+							},
+						],
+					},
+				},
+			})
+
+		const help = await captureCliRun(router(), ['--help'])
+		expect(help.exitCode).toBe(0)
+		expect(help.stdout).toContain("mcpx @doc.peek 'commands.md::<server>'")
+		expect(help.stdout).toContain('`sentry.list_issues`')
+
+		const list = await captureCliRun(router(), ['@doc.list'])
+		expect(list.exitCode).toBe(0)
+		for (const doc of [
+			'guide.md',
+			'daemon.md',
+			'notifications.md',
+			'commands.md',
+		])
+			expect(list.stdout).toContain(`\`${doc}\``)
+
+		const guide = await captureCliRun(router(), ['@doc.peek', 'guide.md::0'])
+		expect(guide.exitCode).toBe(0)
+		expect(guide.stdout).toContain('mcpx @doc.toc commands.md')
+
+		const all = [help, list, guide].map((run) => run.stdout).join('\n')
+		expect(all).not.toMatch(/@schema|@search|mcpx @skill\b(?!-)/)
+	})
+
+	it('scales cleanly to 600+ commands for cold --help, @doc and verify', async () => {
 		const registry = buildLargeRegistry(15, 45)
 		const startBuild = performance.now()
-		const coldSchemaRouter = buildRouter(registry)
+		const coldTocRouter = buildRouter(registry)
 		const buildMs = performance.now() - startBuild
 
-		const startBare = performance.now()
-		const bare = await captureCliRun(coldSchemaRouter, ['@schema'])
-		const bareMs = performance.now() - startBare
-		expect(bare.exitCode).toBe(0)
-		expect(bare.stdout).toContain('srv-1')
-		expect(bare.stdout).toContain('srv-15')
-		expect(bare.stdout).toContain('@server')
+		const startToc = performance.now()
+		const toc = await captureCliRun(coldTocRouter, ['@doc.toc', 'commands.md'])
+		const tocMs = performance.now() - startToc
+		expect(toc.exitCode).toBe(0)
+		expect(toc.stdout).toContain('srv-1')
+		expect(toc.stdout).toContain('srv-15')
+		expect(toc.stdout).toContain('@server')
 
-		const coldSliceRouter = buildRouter(registry)
-		const startSlice = performance.now()
-		const slice = await captureCliRun(coldSliceRouter, [
-			'@schema',
+		const coldHelpRouter = buildRouter(registry)
+		const startHelp = performance.now()
+		const help = await captureCliRun(coldHelpRouter, [
 			'srv-7.tool_42',
+			'--help',
 		])
-		const sliceMs = performance.now() - startSlice
-		expect(slice.exitCode).toBe(0)
-		expect(slice.stdout).toContain('### srv-7.tool_42')
-		expect(slice.stdout).toContain('_output')
-		expect(slice.stdout).toContain('_account')
+		const helpMs = performance.now() - startHelp
+		expect(help.exitCode).toBe(0)
+		expect(help.stdout).toContain('`mcpx srv-7.tool_42`')
+		expect(help.stdout).toContain('_output')
+		expect(help.stdout).toContain('_account')
 
-		const coldSearchRouter = buildRouter(registry)
-		const startSearch = performance.now()
-		const search = await captureCliRun(coldSearchRouter, [
-			'@search',
-			'tool_42',
-			'--in',
-			'srv-7',
+		const coldPeekRouter = buildRouter(registry)
+		const startPeek = performance.now()
+		const peek = await captureCliRun(coldPeekRouter, [
+			'@doc.peek',
+			'commands.md::srv-7',
 		])
-		const searchMs = performance.now() - startSearch
-		expect(search.exitCode).toBe(0)
-		expect(search.stdout).toContain('srv-7.tool_42')
+		const peekMs = performance.now() - startPeek
+		expect(peek.exitCode).toBe(0)
+		expect(peek.stdout).toContain('srv-7.tool_42')
 
 		const verifyRouter = buildRouter(registry)
 		const startVerify = performance.now()
@@ -209,9 +257,9 @@ describe('router', () => {
 		// Generous sanity bounds so CI noise never flakes while catching regressions.
 		expect(buildMs).toBeLessThan(2_000)
 		expect(verifyMs).toBeLessThan(5_000)
-		expect(bareMs).toBeLessThan(2_000)
-		expect(sliceMs).toBeLessThan(2_000)
-		expect(searchMs).toBeLessThan(2_000)
+		expect(tocMs).toBeLessThan(2_000)
+		expect(helpMs).toBeLessThan(2_000)
+		expect(peekMs).toBeLessThan(2_000)
 	})
 
 	it('extracts _account overrides from JSON5 and flag argv tokens', () => {

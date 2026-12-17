@@ -36,10 +36,10 @@ describe('output format', () => {
 				{ output: 'optimized' },
 			),
 		).rejects.toMatchObject({
-			envelope: {
-				error: 'DOMAIN_ERROR',
+			body: {
 				code: 'MCP_TOOL_ERROR',
-				detail: 'failed',
+				message: 'failed',
+				retryable: false,
 			},
 		})
 	})
@@ -224,10 +224,10 @@ describe('output format', () => {
 				{ output: 'optimized' },
 			),
 		).rejects.toMatchObject({
-			envelope: {
+			body: {
 				code: 'MCP_TOOL_ERROR',
 				account: 'b',
-				detail: expect.stringContaining('[account b]'),
+				message: expect.stringContaining('[account b]'),
 			},
 		})
 	})

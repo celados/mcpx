@@ -39,7 +39,7 @@ describe('mcpx skill command', () => {
 		expect(output).toContain('name: mcpx-servers')
 		expect(output).toContain('servers: ["slack"]')
 		expect(output).toContain('configured MCP servers')
-		expect(output).toContain("mcpx @schema 'slack.*'")
+		expect(output).toContain("mcpx @doc.peek 'commands.md::slack'")
 		await expect(
 			readFile(
 				join(cwd, '.agents', 'skills', 'mcpx-servers', 'SKILL.md'),
@@ -79,6 +79,22 @@ describe('mcpx skill command', () => {
 				servers: 'slack',
 				show: 'slack',
 			}),
-		).rejects.toThrow('--show cannot be combined with --servers.')
+		).rejects.toMatchObject({
+			body: { code: 'CONFLICTING_INPUT', hint: 'mcpx @skill-install --help' },
+		})
+	})
+
+	it('names an unknown server with a code and a discovery hint', async () => {
+		const cwd = await mkdtemp(join(tmpdir(), 'mcpx-skill-show-'))
+
+		await expect(
+			runSkillCommand(fixtureService(), cwd, { show: 'nope' }),
+		).rejects.toMatchObject({
+			body: {
+				code: 'UNKNOWN_SERVER',
+				servers: ['nope'],
+				hint: 'mcpx @doc.toc commands.md',
+			},
+		})
 	})
 })

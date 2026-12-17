@@ -1,10 +1,16 @@
+---
+type: Reference
+title: mcpxd daemon
+description: How the background mcpxd daemon keeps sessions warm, and how to inspect or stop it when sessions hang, evict unexpectedly or serve a drifted schema.
+---
+
 # mcpxd — Reference
 
 mcpx runs a user-local background daemon (`mcpxd`) that keeps MCP server
 sessions warm across separate `mcpx` invocations. As an agent calling mcpx
 tools you normally do not need to think about it: the daemon is started on
 demand, shuts down when idle, and is transparent to the call surface described
-in the main SKILL.
+in `guide.md`.
 
 This reference exists for the cases where daemon state is the cause of
 unexpected behavior. Use it before filing an issue.

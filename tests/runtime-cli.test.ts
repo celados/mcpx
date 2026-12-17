@@ -87,7 +87,7 @@ describe('Runtime CLI adapter lifecycle', () => {
 		expect(
 			failureResults.every(
 				(result) =>
-					result.stderr.includes('error: DOMAIN_ERROR') &&
+					result.stderr.includes('$mcpx:\n  error:\n') &&
 					result.stderr.includes('code: MCP_CALL_FAILED'),
 			),
 			failureResults.map((result) => result.stderr).join('\n---\n'),
@@ -143,7 +143,10 @@ describe('Runtime CLI adapter lifecycle', () => {
 		const refreshResult = await waitForExit(refresh)
 
 		expect(stopped.exitCode).toBe(0)
-		expect(refreshResult.exitCode).toBe(1)
+		// The stop cancels the resync of the uncached tool, so the cached verdict
+		// stands (ADR 0011): an unknown command, a usage error (exit 64).
+		expect(refreshResult.exitCode).toBe(64)
+		expect(refreshResult.stdout).toContain('code: UNKNOWN_COMMAND')
 		expect(isAlive(refresh.pid)).toBe(false)
 	}, 10_000)
 

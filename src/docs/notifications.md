@@ -1,6 +1,12 @@
+---
+type: Reference
+title: mcpx notifications
+description: The $notifications field and trailing $notification lines MCP servers add to tool results, and which ones need a reaction.
+---
+
 # mcpx notifications
 
-Selector for any server: `mcpx @schema '<server>.*'`. Most tools emit no notifications, so read this only when a result carries `$notifications` or a trailing `$notification:` line.
+Most tools emit no notifications, so read this only when a result carries `$notifications` or a trailing `$notification:` line.
 
 When an MCP server emits events during a call (progress reporting, server-side
 state changes, custom events), mcpx merges them into default structured output

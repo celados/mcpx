@@ -37,12 +37,12 @@ import { accountsOf, selectionOf } from './accounts'
 import { notificationModeFromEnv } from './daemon-protocol'
 import { daemonOutputEnvelope } from './daemon-result'
 import { runDaemonServer } from './daemon-server'
+import { embedDocs } from './docs.embed.ts' with { type: 'macro' }
 import { jsonSchemaToStandardSchema } from './json-schema-standard'
 import { assertAccountName, assertServerName } from './names'
 import { renderOutput, type McpxContext } from './output'
 import { requestRuntime } from './runtime-client'
 import { runSkillCommand } from './skill-command'
-import { embedSkill } from './skill.embed.ts' with { type: 'macro' }
 import { MCPX_VERSION } from './version'
 
 type AddServerInput = {
@@ -234,6 +234,30 @@ const skillInput = v.object({
 	),
 })
 
+// The world view under the `--help` title (argc caps it at 1.5 KB). Everything
+// longer lives in `src/docs/*.md`, served by `@doc.*`.
+const MCPX_SUMMARY = `Every MCP server the user registered (~/.agents/mcpx/state-v2/) is a command group <server>; each MCP tool is <server>.<tool>.
+- Find a tool: \`mcpx @doc.toc commands.md\` (one line per server/command), \`mcpx @doc.peek 'commands.md::<server>'\` (a server's tools), \`mcpx <server>.<tool> --help\` (one tool's input).
+- Call: \`mcpx <server>.<tool> "<object>"\` (YAML/JSON5; \`@file\` or \`-\` for stdin). Omit the object when the tool takes no input.
+- Registration, OAuth sign-in and account selection are the user's: when a server is missing or unauthenticated, stop and ask. Per-call account: \`_account: '<name>'\`.
+- Exact server output: \`_output: 'raw'\`. Results may carry \`$notifications\`; ignore unless the task needs them.
+- Full guide: \`mcpx @doc.toc guide.md\`.`
+
+/**
+ * The mcpx CLI over a router built from the registry: static guides compiled
+ * at build time (`embedDocs`) plus `commands.md`, which argc projects from this
+ * router at run time because the tool tree is per-user.
+ */
+export function createMcpxCli(router: RouterTree) {
+	return createCli(router, {
+		name: 'mcpx',
+		version: MCPX_VERSION,
+		description: 'Global MCP registry and agent-facing command surface.',
+		summary: MCPX_SUMMARY,
+		docs: embedDocs(),
+	})
+}
+
 export async function runMcpx(
 	argv: string[],
 	cwd: string,
@@ -251,12 +275,7 @@ export async function runMcpx(
 		registry = await schemas.resync(target.serverName).catch(() => current)
 	}
 
-	const app = createCli(buildRouter(registry, { cwd, mainPath, schemas }), {
-		name: 'mcpx',
-		version: MCPX_VERSION,
-		description: 'Global MCP registry and agent-facing command surface.',
-		skill: embedSkill(),
-	})
+	const app = createMcpxCli(buildRouter(registry, { cwd, mainPath, schemas }))
 
 	return await app.run(argv)
 }
@@ -579,7 +598,6 @@ export function buildRouter(
 			{
 				description:
 					'Generate a project mcpx-servers skill or print a temporary server skill for agents.',
-				visibility: 'fold',
 				input: skillInput,
 			},
 			async ({ input }) => await runSkillCommand(registry, cwd, input),
@@ -894,7 +912,11 @@ async function promptForRotatingAccount(
 function addDiscoverOptions(name: string, input: AddServerInput) {
 	if (input.transport === 'stdio' || input.command) {
 		if (!input.command) {
-			throw new Error('Stdio MCP servers require "--command".')
+			throw domainError(
+				'COMMAND_REQUIRED',
+				'Stdio MCP servers require "command".',
+				{ hint: 'mcpx @server.add --help' },
+			)
 		}
 		const options: {
 			name: string
@@ -914,7 +936,9 @@ function addDiscoverOptions(name: string, input: AddServerInput) {
 	}
 
 	if (!input.url) {
-		throw new Error('HTTP MCP servers require "--url".')
+		throw domainError('URL_REQUIRED', 'HTTP MCP servers require "url".', {
+			hint: 'mcpx @server.add --help',
+		})
 	}
 
 	const options: {
@@ -951,12 +975,17 @@ async function promptForServersToRemove(
 ): Promise<string[]> {
 	const names = Object.keys(registry.servers).sort()
 	if (names.length === 0) {
-		throw new Error('No MCP servers are registered. Nothing to remove.')
+		throw domainError(
+			'NO_SERVERS',
+			'No MCP servers are registered. Nothing to remove.',
+		)
 	}
 
 	if (!process.stdin.isTTY) {
-		throw new Error(
+		throw domainError(
+			'SERVER_REQUIRED',
 			'mcpx @server.remove requires server when not running in an interactive terminal.',
+			{ hint: `mcpx @server.remove "{ server: '<server>' }"` },
 		)
 	}
 
@@ -991,7 +1020,11 @@ function parseRemoveNames(value: string): string[] {
 		.map((entry) => entry.trim())
 		.filter(Boolean)
 	if (names.length === 0) {
-		throw new Error('Provide at least one server name to remove.')
+		throw domainError(
+			'SERVER_REQUIRED',
+			'Provide at least one server name to remove.',
+			{ hint: `mcpx @server.remove "{ server: '<server>' }"` },
+		)
 	}
 	const seen = new Set<string>()
 	const result: string[] = []
