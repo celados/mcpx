@@ -107,7 +107,7 @@ mkdir -p "$OUTDIR"
 rm -f "$OUTFILE" "$OUTFILE.map"
 # The installer fetches one release asset: no source map beside it.
 MCPX_BUILD_OUTDIR="$OUTDIR" MCPX_BUILD_ENTRY="$ENTRY_NAME" \
-  bunx vp build -c build.vite.config.ts --logLevel warn
+  bun x vp build -c build.vite.config.ts --logLevel warn
 chmod +x "$OUTFILE"
 
 echo "Built mcpx v$VERSION at $OUTFILE"
