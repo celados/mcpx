@@ -145,11 +145,103 @@ describe('mcpx skill template', () => {
 	it('quotes unsafe shell characters in add recipes', () => {
 		expect(
 			buildAddCommand('docs', {
-				url: 'https://example.test/mcp?x=1&y=2',
+				transport: 'stdio',
+				command: 'node',
+				args: ["it's", 'a b'],
 			}),
 		).toBe(
-			`mcpx server.add '{"server":"docs","url":"https://example.test/mcp?x=1&y=2"}'`,
+			`mcpx server.add '{"server":"docs","transport":"stdio","command":"node","args":["it'\\''s","a b"]}'`,
 		)
+	})
+
+	it('never commits URL queries or secret-looking stdio args (P1-9)', () => {
+		const servers = buildServersReferenceMarkdown(['docs', 'tool'], {
+			docs: { url: 'https://example.test/mcp?api_key=sk-live-123&y=2#frag' },
+			tool: {
+				transport: 'stdio',
+				command: 'npx',
+				args: [
+					'server',
+					'--api-key',
+					'abc123',
+					'--token=xyz',
+					'GITHUB_TOKEN=ghp_abcdefghijklmnopqrstu',
+					'sk-abcdefghijkl',
+					'https://h.test/sse?secret=1',
+					'--verbose',
+				],
+			},
+		})
+		expect(servers).toContain(
+			`mcpx server.add '{"server":"docs","url":"https://example.test/mcp"}'`,
+		)
+		expect(servers).toContain("The URL's query string was left out")
+		for (const secret of [
+			'sk-live-123',
+			'abc123',
+			'xyz',
+			'ghp_',
+			'sk-abc',
+			'secret=1',
+		])
+			expect(servers).not.toContain(secret)
+		expect(servers).toContain(
+			'"args":["server","--api-key","<secret>","--token=<secret>","GITHUB_TOKEN=<secret>","<secret>","https://h.test/sse","--verbose"]',
+		)
+		expect(servers).toContain('Credential-looking arguments were replaced')
+	})
+
+	it('keeps the pinned account the default when it is not first (P1-9)', () => {
+		const declaration = {
+			url: 'https://api.test/mcp',
+			auth: {
+				kind: 'bearer',
+				accounts: ['alice', 'bob'],
+				sources: {
+					alice: { kind: 'env', name: 'ALICE_TOKEN' },
+					bob: { kind: 'env', name: 'BOB_TOKEN' },
+				},
+				selection: { strategy: 'pinned', account: 'bob' },
+			},
+		}
+		expect(buildAddCommand('api', declaration)).toBe(
+			`mcpx server.add '{"server":"api","url":"https://api.test/mcp","bearer":{"bob":"env:BOB_TOKEN","alice":"env:ALICE_TOKEN"}}'`,
+		)
+		// The pinned account's token is stored: say how to restore the default.
+		const stored = buildServersReferenceMarkdown(['api'], {
+			api: {
+				...declaration,
+				auth: {
+					...declaration.auth,
+					sources: {
+						alice: { kind: 'env', name: 'ALICE_TOKEN' },
+						bob: { kind: 'stored' },
+					},
+				},
+			},
+		})
+		expect(stored).toContain(
+			`mcpx account.select '{"server":"api","account":"bob"}'`,
+		)
+	})
+
+	it('treats reauth-required as must-sign-in whatever the tool count (P1-9)', () => {
+		const servers = buildServersReferenceMarkdown(['x'])
+		expect(servers).toContain(
+			'**Must sign in** — `status: reauth-required`, whatever its tool count',
+		)
+		expect(servers).not.toContain('`tools: 0` with `status: reauth-required`')
+	})
+
+	it('uses the REPL key the full catalog assigns (P1-9)', () => {
+		// `my-api` and `my_api` collide: the catalog gives `my-api` the `_2` key.
+		const content = buildMcpxSkillMarkdown(['my-api'], {
+			jsNames: new Map([
+				['my-api', 'my_api_2'],
+				['my_api', 'my_api'],
+			]),
+		})
+		expect(content).toContain('await mcpx.my_api_2.<tool>(')
 	})
 
 	it('falls back when a selected server has no declaration', () => {

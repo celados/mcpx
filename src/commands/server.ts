@@ -177,19 +177,22 @@ export default group(
 						? before.servers.map((server) => server.name)
 						: asList(input.server).map((name) => known(before, name))
 				if (!names.length) return { servers: [] }
-				const after = buildCatalog(
-					await refreshSchemas(names, { signal: io.signal }),
-				)
+				// The user asked for this listing: show its progress.
+				const refreshed = await refreshSchemas(names, {
+					signal: io.signal,
+					progress: 'all',
+				})
+				const after = buildCatalog(refreshed.registry)
 				return {
 					servers: names.map((name) => {
 						const server = after.server(name)!
+						// This listing's outcome, not whatever the cache last recorded.
+						const failure = refreshed.failed.get(name)
 						return {
 							server: name,
 							tools: server.tools.length,
-							status: server.status,
-							...(server.status !== 'ok' && server.statusMessage
-								? { message: server.statusMessage }
-								: {}),
+							status: failure?.status ?? 'ok',
+							...(failure ? { message: failure.message } : {}),
 						}
 					}),
 				}

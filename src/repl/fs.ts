@@ -2,16 +2,20 @@
  * @file Files in the working directory. Every path resolves inside it
  * (symlinks included); mcpx's own state is refused with `PATH_DENIED`. Each
  * write is listed in `$mcpx.effects`. Text is UTF-8; pass
- * `{ encoding: 'base64' }` to write bytes. Media a tool returned is already a
- * file: its `path` is absolute, read it with your own tools.
+ * `{ encoding: 'base64' }` to write bytes. Reads stop at 2 MB
+ * (`FILE_TOO_LARGE`): process a bigger file with your own tools. Media a tool
+ * returned is already a file: its `path` is absolute, read it with your own
+ * tools.
  */
 import type { Call } from '@celados/argc-repl'
 
+import { ReplError } from '@celados/argc-repl'
 import {
 	existsSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	statSync,
 	writeFileSync,
 } from 'node:fs'
 import { dirname } from 'node:path'
@@ -36,22 +40,44 @@ export type Entry = {
 	type: 'file' | 'directory' | 'symlink' | 'other'
 }
 
-/** Read a file as UTF-8 text. */
+/** Reads larger than this would flood the turn's memory and output. */
+const READ_LIMIT_BYTES = 2 * 1024 * 1024
+
+function readCapped(call: Call<McpxTurn>, path: string): string {
+	const target = confine(call.context, path)
+	const size = statSync(target).size
+	if (size > READ_LIMIT_BYTES)
+		throw new ReplError(
+			'FILE_TOO_LARGE',
+			`${shown(call.context, target)} is ${size} bytes; mcpx.fs reads at most ${READ_LIMIT_BYTES} bytes.`,
+			{
+				hint: 'Process the file outside the REPL (jq, head, your own tools) and read the result.',
+				data: {
+					path: shown(call.context, target),
+					bytes: size,
+					limit: READ_LIMIT_BYTES,
+				},
+			},
+		)
+	return readFileSync(target, 'utf8')
+}
+
+/** Read a file (at most 2 MB) as UTF-8 text. */
 export async function readText(
 	call: Call<McpxTurn>,
 	path: string,
 ): Promise<string> {
 	call.check()
-	return readFileSync(confine(call.context, path), 'utf8')
+	return readCapped(call, path)
 }
 
-/** Read and parse a JSON file. */
+/** Read and parse a JSON file (at most 2 MB). */
 export async function readJson(
 	call: Call<McpxTurn>,
 	path: string,
 ): Promise<unknown> {
 	call.check()
-	return JSON.parse(readFileSync(confine(call.context, path), 'utf8'))
+	return JSON.parse(readCapped(call, path))
 }
 
 function write(

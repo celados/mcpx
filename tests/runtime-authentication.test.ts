@@ -184,6 +184,7 @@ describe('Runtime authentication', () => {
 					failed: [
 						{
 							serverName: 'broken',
+							status: 'reauth-required',
 							message:
 								'Credentials for broken must be refreshed: browser authorization failed',
 						},
@@ -264,7 +265,12 @@ describe('Runtime authentication', () => {
 			{
 				requestId: 'call',
 				kind: 'result',
-				result: { result: 'ok', notifications: [], toolsChanged: false },
+				result: {
+					result: 'ok',
+					notifications: [],
+					toolsChanged: false,
+					toolsRefreshed: false,
+				},
 			},
 		])
 	})

@@ -95,7 +95,7 @@ describe('mcpx 1.0 surface over a live fixture', () => {
 		)
 		expect(page.output).toMatchObject({ total: 8, showing: '4-6' })
 		expect(page.header.notices?.[0]).toContain(
-			`mcpx tool.list "{ server: 'shapes', offset: 6 }"`,
+			`mcpx tool.list "{ server: 'shapes', offset: 6, limit: 3 }"`,
 		)
 
 		const search = reply(await run(['tool.search', "{ q: 'fetch user' }"]))
@@ -226,7 +226,7 @@ await mcpx.fs.writeJson('out/a.json', { a: 1 })
 await mcpx.fs.writeFile('out/b.bin', 'AAEC', { encoding: 'base64' })
 ;({
 	a: await mcpx.fs.readJson('out/a.json'),
-	list: await mcpx.fs.list('out'),
+	list: (await mcpx.fs.list('out')).sort((a, b) => a.name.localeCompare(b.name)),
 	exists: await mcpx.fs.exists('out/missing'),
 })`),
 		)
@@ -250,6 +250,82 @@ await mcpx.fs.writeFile('out/b.bin', 'AAEC', { encoding: 'base64' })
 					.error.code,
 			).toBe('PATH_DENIED')
 	})
+	it('caps mcpx.fs reads at 2 MB (P1-10)', async () => {
+		await fs.writeFile(
+			path.join(work, 'big.txt'),
+			'x'.repeat(2 * 1024 * 1024 + 1),
+		)
+		for (const fn of ['readText', 'readJson'])
+			expect(
+				failure(await repl(`await mcpx.fs.${fn}('big.txt')`)).error.code,
+			).toBe('FILE_TOO_LARGE')
+		await fs.rm(path.join(work, 'big.txt'))
+	})
+
+	it('refuses a blank tool name as input, not a TypeError (P2)', async () => {
+		const blank = await run(['tool.peek', "{ server: 'shapes', tools: '   ' }"])
+		expect(blank.exitCode).toBe(64)
+		expect(blank.stdout).toContain('TOOLS_REQUIRED')
+	})
+
+	it('pages past the end cleanly (P2)', async () => {
+		const past = reply(
+			await run(['tool.list', "{ server: 'shapes', offset: 333 }"]),
+		)
+		expect(past.output).toMatchObject({ total: 8, showing: 'none', tools: [] })
+		expect(past.header.notices?.[0]).toContain('past the last of 8 tools')
+	})
+
+	it('records a failed first listing as the server status (P1-8)', async () => {
+		const added = await run([
+			'server.add',
+			JSON.stringify({
+				server: 'broken',
+				transport: 'stdio',
+				command: process.execPath,
+				args: ['-e', 'process.exit(3)'],
+			}),
+		])
+		expect(added.exitCode).toBe(0)
+		const { output } = reply(await run(['server.list']))
+		expect(
+			(output as { servers: Array<{ server: string; status: string }> })
+				.servers,
+		).toContainEqual(
+			expect.objectContaining({ server: 'broken', status: 'unreachable' }),
+		)
+		expect(
+			(await run(['server.remove', "{ server: 'broken' }"])).exitCode,
+		).toBe(0)
+	})
+
+	it('stops cleanly over a stale daemon socket (P2)', async () => {
+		const stale = await fs.mkdtemp(path.join(tmpdir(), 'mcpx-stale-'))
+		const socket = path.join(stale, '.agents', 'mcpx', 'mcpxd.sock')
+		await fs.mkdir(path.dirname(socket), { recursive: true })
+		// A listener killed without cleanup leaves its socket file behind.
+		const holder = Bun.spawn(
+			[
+				process.execPath,
+				'-e',
+				`require('node:net').createServer().listen(${JSON.stringify(socket)}, () => console.log('up'))`,
+			],
+			{ stdout: 'pipe' },
+		)
+		const reader = holder.stdout.getReader()
+		await reader.read()
+		holder.kill('SIGKILL')
+		await holder.exited
+		expect(await fs.exists(socket)).toBe(true)
+		const stopped = await run(['daemon.stop'], {
+			HOME: stale,
+			MCPX_HOME: stale,
+		})
+		expect(stopped.exitCode, stopped.stderr).toBe(0)
+		expect(parseYaml(stopped.stdout)).toEqual({ running: false })
+		expect(await fs.exists(socket)).toBe(false)
+		await fs.rm(stale, { recursive: true, force: true })
+	})
 })
 
 function reply(result: Run): { output: unknown; header: Header } {
@@ -264,11 +340,8 @@ function failure(
 	result: Run,
 ): Header & { error: NonNullable<Header['error']> } {
 	expect(result.exitCode).toBe(1)
-	const header = (
-		parseYaml(result.stderr.replace(/^mcpx: .*\n/gm, '')) as {
-			$mcpx: Header
-		}
-	).$mcpx
+	// stderr is the machine-readable reply alone: no progress lines to strip.
+	const header = (parseYaml(result.stderr) as { $mcpx: Header }).$mcpx
 	return header as Header & { error: NonNullable<Header['error']> }
 }
 
@@ -276,10 +349,13 @@ function repl(code: string): Promise<Run> {
 	return run(['repl', '--code', code])
 }
 
-async function run(args: string[]): Promise<Run> {
+async function run(
+	args: string[],
+	env: Record<string, string> = {},
+): Promise<Run> {
 	const proc = Bun.spawn([process.execPath, mainPath, ...args], {
 		cwd: work,
-		env: { ...process.env, HOME: home, MCPX_HOME: home },
+		env: { ...process.env, HOME: home, MCPX_HOME: home, ...env },
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',

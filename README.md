@@ -114,7 +114,9 @@ await mcpx.<server>.<tool>(input?, opts?: { account?: string; raw?: boolean })
 - **Input** is checked against the tool's input schema before the call. A
   mismatch fails with `INVALID_ARGUMENTS` naming each field and the `tool.peek`
   to read. A schema that rejects input first triggers one re-listing, so a
-  stale cache never refuses a call the server would take.
+  stale cache never refuses a call the server would take — but if the
+  re-listed tool is a different tool or has a different effect (a read turned
+  write), the call stops with `SCHEMA_CHANGED` and nothing is sent.
 - **Results are data**: `structuredContent` when the server sends it, else each
   content part — JSON text parsed, plain text as a string, media saved to a
   temporary file and returned as `{ kind: 'file', path, mimeType, bytes }`,
@@ -129,11 +131,14 @@ await mcpx.<server>.<tool>(input?, opts?: { account?: string; raw?: boolean })
   account ran each call; server notifications (progress, custom events) and a
   `tools/list_changed` refresh appear there too, one line each.
 - **Unknown names fail clearly**: a server the registry does not know is
-  `SERVER_NOT_FOUND`; a tool the cache does not know re-lists the server once,
-  then fails as `UNKNOWN_TOOL` (with `did_you_mean`); a server that must sign in
-  again is `REAUTH_REQUIRED` with the `account.login` to run.
+  `SERVER_NOT_FOUND`; a tool the cache does not know re-lists the server once
+  when it is called (as the call's account), then runs or fails as
+  `UNKNOWN_TOOL` (with `did_you_mean`); a listing that fails is
+  `REAUTH_REQUIRED` (with the `account.login` to run) or `SERVER_UNREACHABLE`.
+  Binding never asks a server: code that never runs never refreshes or renames
+  anything.
 - `mcpx.fs` reads and writes files inside the working directory
-  (`readText`, `readJson`, `writeFile`, `writeJson`, `list`, `exists`). Paths
+  (`readText`, `readJson` up to 2 MB, `writeFile`, `writeJson`, `list`, `exists`). Paths
   resolve through symlinks and may not leave the directory or enter mcpx's own
   state; writes are journaled. Contract: `mcpx @doc.peek fs.d.ts`.
 

@@ -115,10 +115,10 @@ describe('Runtime CLI adapter lifecycle', () => {
 
 		expect(results.every((result) => result.exitCode === 0)).toBe(true)
 		expect(fixture.tokenRequests()).toBe(1)
-		// Progress is rendered on stderr while the flow runs, not after it.
-		expect(results[0]?.stderr).toContain(
-			'mcpx: controlled: checking credentials',
-		)
+		// A resync behind a REPL call is quiet: stderr carries only the turn's
+		// machine-readable reply (and sign-in prompts), no routine progress.
+		for (const result of results)
+			expect(result.stderr).not.toContain('checking credentials')
 		for (const child of refreshes) expect(isAlive(child.pid)).toBe(false)
 	}, 10_000)
 

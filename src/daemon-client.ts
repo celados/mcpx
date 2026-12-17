@@ -1,6 +1,6 @@
 import net from 'node:net'
 
-import { requestJsonLine } from './daemon-io'
+import { abortError, codedError, requestJsonLine } from './daemon-io'
 import {
 	DAEMON_SERVER_ARG,
 	ensureDaemonDir,
@@ -15,14 +15,24 @@ import { MCPX_VERSION } from './version'
 
 const START_TIMEOUT_MS = 3_000
 const CONNECT_RETRY_MS = 50
+/** A live daemon answers `hello` at once; one that does not is stuck. */
+export const HELLO_TIMEOUT_MS = 5_000
 
-export async function ensureDaemon(mainPath: string): Promise<void> {
-	const state = await probeDaemon()
+/**
+ * A compatible mcpxd is listening, started from `mainPath` if need be.
+ * `signal` bounds every step: probe, stop, spawn and the wait for it.
+ */
+export async function ensureDaemon(
+	mainPath: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	const state = await probeDaemon(signal)
 	if (state === 'compatible') return
 	if (state === 'incompatible') {
 		try {
-			await stopIncompatibleDaemon()
+			await stopIncompatibleDaemon(signal)
 		} catch (error) {
+			if (signal?.aborted) throw abortError(signal)
 			const message = error instanceof Error ? error.message : String(error)
 			throw new Error(`Failed to stop incompatible mcpxd: ${message}`)
 		}
@@ -38,27 +48,62 @@ export async function ensureDaemon(mainPath: string): Promise<void> {
 
 	const deadline = Date.now() + START_TIMEOUT_MS
 	while (Date.now() < deadline) {
-		if ((await probeDaemon()) === 'compatible') return
-		await Bun.sleep(CONNECT_RETRY_MS)
+		if ((await probeDaemon(signal)) === 'compatible') return
+		await pause(CONNECT_RETRY_MS, signal)
 	}
-	throw new Error('mcpxd did not start before the startup timeout.')
+	throw codedError('timeout', 'mcpxd did not start before the startup timeout.')
 }
 
-export async function connectDaemonSocket(): Promise<net.Socket> {
+async function pause(ms: number, signal: AbortSignal | undefined) {
+	if (signal?.aborted) throw abortError(signal)
+	await Bun.sleep(ms)
+	if (signal?.aborted) throw abortError(signal)
+}
+
+/** Connect to mcpxd's socket; aborting destroys the attempt. */
+export async function connectDaemonSocket(
+	signal?: AbortSignal,
+): Promise<net.Socket> {
+	if (signal?.aborted) throw abortError(signal)
 	return new Promise((resolve, reject) => {
 		const socket = net.createConnection(daemonSocketPath())
-		socket.once('connect', () => resolve(socket))
-		socket.once('error', reject)
+		const onAbort = () => {
+			socket.destroy()
+			reject(abortError(signal))
+		}
+		signal?.addEventListener('abort', onAbort, { once: true })
+		socket.once('connect', () => {
+			signal?.removeEventListener('abort', onAbort)
+			resolve(socket)
+		})
+		socket.once('error', (error) => {
+			signal?.removeEventListener('abort', onAbort)
+			reject(error)
+		})
 	})
 }
 
-async function probeDaemon(): Promise<
-	'compatible' | 'incompatible' | 'missing'
-> {
+/**
+ * `missing` when nothing listens; a daemon that accepts but never answers
+ * `hello` fails with a `timeout` instead of being taken for missing (a second
+ * daemon could not bind the socket it holds).
+ */
+async function probeDaemon(
+	signal?: AbortSignal,
+): Promise<'compatible' | 'incompatible' | 'missing'> {
 	let socket: net.Socket | undefined
 	try {
-		socket = await connectDaemonSocket()
-		const response = await requestJsonLine(socket, helloMessage())
+		try {
+			socket = await connectDaemonSocket(signal)
+		} catch (error) {
+			if (signal?.aborted) throw abortError(signal)
+			if (isMissingSocket(error)) return 'missing'
+			throw error
+		}
+		const response = await requestJsonLine(socket, helloMessage(), {
+			timeoutMs: HELLO_TIMEOUT_MS,
+			...(signal ? { signal } : {}),
+		})
 		if (!isDaemonMessage(response) || !response.ok) return 'incompatible'
 		const result = response.result as
 			| { protocolVersion?: unknown; version?: unknown }
@@ -68,32 +113,43 @@ async function probeDaemon(): Promise<
 			result.version === MCPX_VERSION
 			? 'compatible'
 			: 'incompatible'
-	} catch {
+	} catch (error) {
+		const code = (error as { code?: unknown }).code
+		if (code === 'cancelled' || code === 'timeout') throw error
+		// The daemon went away mid-handshake (it was stopping): start a new one.
 		return 'missing'
 	} finally {
 		socket?.destroy()
 	}
 }
 
-async function stopIncompatibleDaemon(): Promise<void> {
-	const socket = await connectDaemonSocket()
+/** Nothing listens on the socket path: no file, or a stale one. */
+export function isMissingSocket(error: unknown): boolean {
+	const code = (error as { code?: unknown } | undefined)?.code
+	return code === 'ENOENT' || code === 'ECONNREFUSED'
+}
+
+async function stopIncompatibleDaemon(signal?: AbortSignal): Promise<void> {
+	const bounded = { timeoutMs: HELLO_TIMEOUT_MS, ...(signal ? { signal } : {}) }
+	const socket = await connectDaemonSocket(signal)
 	let daemonProtocol: number | undefined
 	try {
-		const hello = await requestJsonLine(socket, helloMessage())
+		const hello = await requestJsonLine(socket, helloMessage(), bounded)
 		if (
 			isDaemonMessage(hello) &&
 			hello.ok &&
 			hello.protocolVersion === DAEMON_PROTOCOL_VERSION
 		) {
-			await requestJsonLine(socket, {
-				requestId: crypto.randomUUID(),
-				op: 'stop',
-			})
+			await requestJsonLine(
+				socket,
+				{ requestId: crypto.randomUUID(), op: 'stop' },
+				bounded,
+			)
 		} else {
 			daemonProtocol = mismatchedProtocol(hello)
 			// V2 accepts its stop command after returning protocol-mismatch.
 			if (daemonProtocol === undefined)
-				await requestJsonLine(socket, { op: 'stop' })
+				await requestJsonLine(socket, { op: 'stop' }, bounded)
 		}
 	} finally {
 		socket.end()
@@ -101,13 +157,14 @@ async function stopIncompatibleDaemon(): Promise<void> {
 	// V3 and later end the connection on a mismatch; speak their protocol on a
 	// new one, whose `hello` and `stop` every version keeps unchanged.
 	if (daemonProtocol !== undefined) {
-		const legacy = await connectDaemonSocket()
+		const legacy = await connectDaemonSocket(signal)
 		try {
-			await requestJsonLine(legacy, helloMessage(daemonProtocol))
-			await requestJsonLine(legacy, {
-				requestId: crypto.randomUUID(),
-				op: 'stop',
-			})
+			await requestJsonLine(legacy, helloMessage(daemonProtocol), bounded)
+			await requestJsonLine(
+				legacy,
+				{ requestId: crypto.randomUUID(), op: 'stop' },
+				bounded,
+			)
 		} finally {
 			legacy.end()
 		}
@@ -115,8 +172,8 @@ async function stopIncompatibleDaemon(): Promise<void> {
 
 	const deadline = Date.now() + START_TIMEOUT_MS
 	while (Date.now() < deadline) {
-		if ((await probeDaemon()) === 'missing') return
-		await Bun.sleep(CONNECT_RETRY_MS)
+		if ((await probeDaemon(signal)) === 'missing') return
+		await pause(CONNECT_RETRY_MS, signal)
 	}
 	throw new Error('Incompatible mcpxd did not stop before the timeout.')
 }

@@ -1,9 +1,18 @@
 import type { RuntimeCaller } from './runtime-caller'
-import type { RuntimeError, RuntimeIntent } from './runtime-protocol'
+import type {
+	RuntimeError,
+	RuntimeIntent,
+	RuntimeSyncResult,
+} from './runtime-protocol'
 import type { RuntimeStores } from './runtime-stores'
 
 import { accountsOf, selectionOf } from './accounts'
-import { discoverServer, observedSchema } from './discovery'
+import {
+	discoverServer,
+	failedStatus,
+	observedSchema,
+	refreshStatus,
+} from './discovery'
 import { RuntimeAccounts } from './runtime-accounts'
 import { progressEvent, RuntimeAuthentication } from './runtime-authentication'
 import { RuntimeCall, RuntimeOperationError } from './runtime-call'
@@ -296,6 +305,17 @@ export class McpRuntime {
 				`Unknown MCP server(s): ${missing.join(', ')}.`,
 			)
 		}
+		// A wrong account is the caller's mistake, not the server's health: it
+		// fails the request and never marks a server unreachable.
+		if (options.account !== undefined)
+			for (const name of names) {
+				const accounts = accountsOf(registry.servers[name])
+				if (!accounts.includes(options.account))
+					throw new RuntimeOperationError(
+						'operation-failed',
+						`Unknown account "${options.account}" for ${name}. Accounts: ${accounts.join(', ') || 'none'}.`,
+					)
+			}
 
 		let disconnected = false
 		let stopped = false
@@ -324,7 +344,7 @@ export class McpRuntime {
 				.catch(() => {})
 		}
 		const synced = new Set<string>()
-		const failed = new Map<string, RuntimeSyncFailure>()
+		const failed = new Map<string, RuntimeSyncResult['failed'][number]>()
 
 		try {
 			await forEachConcurrent(names, SYNC_CONCURRENCY, async (name) => {
@@ -333,14 +353,6 @@ export class McpRuntime {
 					report(name, 'checking', 'checking credentials')
 					const declared = (await this.#stores.registry.read()).servers[name]
 					const accounts = accountsOf(declared)
-					if (
-						options.account !== undefined &&
-						!accounts.includes(options.account)
-					)
-						throw new RuntimeOperationError(
-							'operation-failed',
-							`Unknown account "${options.account}" for ${name}. Accounts: ${accounts.join(', ') || 'none'}.`,
-						)
 					const account =
 						options.account ?? this.#sessions.listingAccount(name, declared)
 					// Like the Call it precedes, a rotating server lists refresh-only.
@@ -395,8 +407,10 @@ export class McpRuntime {
 						stopped = true
 						throw error
 					}
+					const status = failedStatus(failure.code)
 					failed.set(name, {
 						serverName: name,
+						status,
 						message: failure.message,
 					})
 					await this.#stores
@@ -404,14 +418,11 @@ export class McpRuntime {
 							const current = state.schemas.servers[name]
 							state.schemas.servers[name] = {
 								...current,
-								refreshStatus: {
-									checkedAt: new Date().toISOString(),
-									status:
-										failure.code === 'reauth-required'
-											? 'reauth-required'
-											: 'unreachable',
-									message: failure.message,
-								},
+								refreshStatus: refreshStatus(
+									status,
+									new Date().toISOString(),
+									failure.message,
+								),
 							}
 						})
 						.catch(() => {})
@@ -434,18 +445,7 @@ export class McpRuntime {
 	}
 }
 
-type RuntimeSyncOutcome =
-	| {
-			status: 'completed'
-			synced: string[]
-			failed: RuntimeSyncFailure[]
-	  }
-	| { status: 'disconnected' }
-
-type RuntimeSyncFailure = {
-	serverName: string
-	message: string
-}
+type RuntimeSyncOutcome = RuntimeSyncResult | { status: 'disconnected' }
 
 // Servers are independent; a bounded fan-out keeps one slow browser flow from
 // holding every other server hostage without opening a page per server at once.

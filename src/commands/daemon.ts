@@ -1,6 +1,8 @@
 import { group } from '@celados/argc'
-import { existsSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 
+import { mapRuntimeError } from '../cli-errors'
+import { connectDaemonSocket, isMissingSocket } from '../daemon-client'
 import { daemonSocketPath } from '../daemon-paths'
 import { runtime } from '../runtime-access'
 import { base } from './base'
@@ -20,10 +22,18 @@ export default group(
 				description:
 					'Stop mcpxd and its stdio MCP processes; the next call starts a fresh one.',
 			},
-			async ({ io }) =>
-				existsSync(daemonSocketPath())
-					? runtime({ op: 'stop' }, { signal: io.signal, start: false })
-					: { running: false },
+			async ({ io }) => {
+				// Never start a daemon just to stop it; a socket nobody listens on
+				// (a crashed daemon) is removed, not reported as a failure.
+				try {
+					;(await connectDaemonSocket(io.signal)).destroy()
+				} catch (error) {
+					if (!isMissingSocket(error)) throw mapRuntimeError(error)
+					await rm(daemonSocketPath(), { force: true })
+					return { running: false }
+				}
+				return runtime({ op: 'stop' }, { signal: io.signal, start: false })
+			},
 		),
 	},
 )

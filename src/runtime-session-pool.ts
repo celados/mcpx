@@ -580,6 +580,7 @@ export class RuntimeSessionPool {
 			session.pendingToolsChanged = false
 			// The tool ran: nothing after this line may fail the Call, or a 401 or
 			// 403 here would retry it, possibly on another Account.
+			let toolsRefreshed = false
 			if (toolsChanged) {
 				try {
 					const listing = await listServer(connection.client)
@@ -589,6 +590,7 @@ export class RuntimeSessionPool {
 							new Date().toISOString(),
 						)
 					})
+					toolsRefreshed = true
 				} catch {
 					this.#signal(input.serverName, 'rejected')
 				}
@@ -597,8 +599,10 @@ export class RuntimeSessionPool {
 				result: unknown
 				notifications: typeof notifications
 				toolsChanged: boolean
+				/** The re-list after `toolsChanged` reached the Schema Cache. */
+				toolsRefreshed: boolean
 				account?: string
-			} = { result, notifications, toolsChanged }
+			} = { result, notifications, toolsChanged, toolsRefreshed }
 			if (shownAccount) response.account = shownAccount
 			return response
 		} finally {

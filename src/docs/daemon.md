@@ -36,8 +36,8 @@ Returns:
   - `activeCalls` / `queuedCalls` — concurrency snapshot
   - `idleMs` — how long since the last call returned
   - `evictCount` — how many times this session was rebuilt (auth refresh, 401, retained-session-id rejection)
-  - `hasRetainedSessionId` — whether the daemon is holding a server-issued `mcp-session-id` for the next rebuild
-  - `sessionIdHash` — short sha256 prefix of the retained session id, for diagnostic correlation only (raw id is never exposed)
+  - `hasRetainedSessionId` — whether the daemon is holding a server-issued `mcp-session-id` for the next rebuild (the id itself is never shown)
+  - `account` — the account the session signed in as, on multi-account servers
 
 ## Reset the daemon
 
@@ -51,14 +51,10 @@ issue does not reproduce against a fresh process.
 
 ## Logs
 
-```
-~/.agents/mcpx/logs/
-  daemon.log              # daemon lifecycle and IPC errors
-  <serverKey>.stderr.log  # captured child stderr per session
-```
-
-Logs are capped at ~10MB with two retained rotations (`.1`, `.2`). Look here
-when a tool call fails with no useful CLI output.
+mcpxd writes no log files: its stdout and stderr are detached, and stdio MCP
+servers' stderr is not kept. What a failure says reaches the CLI as its error
+(`$mcpx.error` in the REPL). To see a stdio server's own output, run its
+command directly in a terminal.
 
 ## When daemon state likely matters
 
@@ -71,8 +67,8 @@ when a tool call fails with no useful CLI output.
 - `tool.peek` does not match the live server's tools even after
   `mcpx server.refresh "{ server: '<server>' }"`.
 
-In all other cases prefer filing an issue with the command, input, and any
-relevant log excerpt at https://github.com/celados/mcpx/issues.
+In all other cases prefer filing an issue with the command, input, and the
+error it printed at https://github.com/celados/mcpx/issues.
 
 ## What this reference deliberately does not cover
 

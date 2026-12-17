@@ -9,6 +9,7 @@ import type {
 	RuntimeFrame,
 	RuntimeInputRequest,
 	RuntimeIntent,
+	RuntimeSyncResult,
 } from './runtime-protocol'
 import type { RuntimeRegistrySnapshot } from './runtime-stores'
 
@@ -36,6 +37,12 @@ type RuntimeOptions = {
 	/** Echoed on a mapped error (`$mcpx.error.server`). */
 	meta?: RuntimeErrorMeta
 	fallback?: 'MCP_CALL_FAILED' | 'RUNTIME_ERROR'
+	/**
+	 * `quiet` keeps stderr to what the user must act on (a sign-in URL); a
+	 * background resync must not interleave routine progress with the
+	 * machine-readable error a REPL turn writes there.
+	 */
+	progress?: 'all' | 'quiet'
 }
 
 /** Send one intent to mcpxd; a failure arrives as the CLI's `ArgcError`. */
@@ -46,7 +53,7 @@ export async function runtime(
 	const full = { requestId: crypto.randomUUID(), ...intent } as RuntimeIntent
 	try {
 		return await requestRuntime(full, mainPath(), {
-			onEvent: renderProgress,
+			onEvent: options.progress === 'quiet' ? renderActionable : renderProgress,
 			onInput: promptForInput,
 			...(options.signal ? { signal: options.signal } : {}),
 			...(options.start === false ? { start: false } : {}),
@@ -71,12 +78,28 @@ export async function fetchRegistry(
 	return { servers: snapshot.servers }
 }
 
-/** List the servers' tools again now, then read the refreshed registry. */
+/** Why a server's listing failed: it must sign in, or it could not answer. */
+export type RefreshFailure = RuntimeSyncResult['failed'][number]
+
+export type Refreshed = {
+	registry: RegistryView
+	/** Servers whose listing failed this time, by name. */
+	failed: Map<string, RefreshFailure>
+}
+
+/**
+ * List the servers' tools again now, then read the refreshed registry. A
+ * server that failed keeps its cached tools; its failure is in `failed`.
+ */
 export async function refreshSchemas(
 	servers: string[],
-	options: { account?: string; signal?: AbortSignal } = {},
-): Promise<RegistryView> {
-	await runtime(
+	options: {
+		account?: string | undefined
+		signal?: AbortSignal
+		progress?: 'all' | 'quiet'
+	} = {},
+): Promise<Refreshed> {
+	const result = (await runtime(
 		{
 			op: 'syncSchemas',
 			serverNames: servers,
@@ -84,13 +107,48 @@ export async function refreshSchemas(
 		},
 		{
 			...(options.signal ? { signal: options.signal } : {}),
+			progress: options.progress ?? 'quiet',
 			meta: {
 				...(servers.length === 1 ? { server: servers[0] } : {}),
 				...(options.account ? { account: options.account } : {}),
 			},
 		},
+	)) as Partial<RuntimeSyncResult> | undefined
+	const failed = new Map<string, RefreshFailure>()
+	for (const failure of result?.failed ?? [])
+		failed.set(failure.serverName, {
+			serverName: failure.serverName,
+			status: failure.status ?? 'unreachable',
+			message: failure.message,
+		})
+	return { registry: await fetchRegistry(options.signal), failed }
+}
+
+/**
+ * The error a failed listing stands for: `REAUTH_REQUIRED` or
+ * `SERVER_UNREACHABLE` — never a verdict on a tool or an input the server
+ * could not be asked about.
+ */
+export function refreshFailureError(
+	failure: RefreshFailure,
+	account?: string,
+): Error {
+	const server = failure.serverName
+	if (failure.status === 'reauth-required')
+		return domainError('REAUTH_REQUIRED', failure.message, {
+			server,
+			...(account ? { account } : {}),
+			hint: `mcpx account.login "{ server: '${server}'${account ? `, account: '${account}'` : ''} }"`,
+		})
+	return domainError(
+		'SERVER_UNREACHABLE',
+		`${server} could not list its tools: ${failure.message}`,
+		{
+			server,
+			retryable: true,
+			hint: `mcpx server.refresh "{ server: '${server}' }"`,
+		},
 	)
-	return fetchRegistry(options.signal)
 }
 
 function intentMeta(intent: RuntimeIntent): RuntimeErrorMeta {
@@ -107,6 +165,26 @@ function renderProgress(frame: RuntimeFrame): void {
 	if (frame.kind !== 'event' || frame.event.type !== 'progress') return
 	if (!frame.event.message) return
 	process.stderr.write(`mcpx: ${frame.event.message}\n`)
+}
+
+/** Phases the user must act on or know about: a browser sign-in, a prompt. */
+const ACTIONABLE_PHASES = new Set([
+	'awaiting-browser',
+	'awaiting-input',
+	'notice',
+])
+
+/** Only what the user must act on — a sign-in URL, a terminal prompt. */
+function renderActionable(frame: RuntimeFrame): void {
+	if (frame.kind !== 'event' || frame.event.type !== 'progress') return
+	const data = frame.event.data as
+		| { phase?: unknown; url?: unknown }
+		| undefined
+	if (
+		typeof data?.url === 'string' ||
+		(typeof data?.phase === 'string' && ACTIONABLE_PHASES.has(data.phase))
+	)
+		renderProgress(frame)
 }
 
 /** A provider without dynamic client registration needs a manual OAuth client. */

@@ -59,6 +59,18 @@ export type RuntimeFrame =
 	| { requestId: string; kind: 'result'; result: unknown }
 	| { requestId: string; kind: 'error'; error: RuntimeError }
 
+/** What `syncSchemas` answers: per server, listed or why not. */
+export type RuntimeSyncResult = {
+	status: 'completed'
+	synced: string[]
+	failed: Array<{
+		serverName: string
+		/** The `refreshStatus` the failure recorded. */
+		status: 'reauth-required' | 'unreachable'
+		message: string
+	}>
+}
+
 export type RuntimeIntent =
 	| { requestId: string; op: 'registrySnapshot' }
 	| {

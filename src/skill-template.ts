@@ -2,7 +2,7 @@ import { YAML } from 'bun'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { toJsName } from './names'
+import { assignJsNames } from './names'
 
 type SkillServerDeclaration = {
 	transport?: 'http' | 'stdio'
@@ -21,10 +21,17 @@ type SkillTemplateInput = {
 	cwd: string
 	servers: string[]
 	declarations?: Record<string, SkillServerDeclaration>
+	/** Every registered server's REPL key (see `SkillMarkdownOptions`). */
+	jsNames?: ReadonlyMap<string, string>
 }
 
 type SkillMarkdownOptions = {
 	projectLocal?: boolean
+	/**
+	 * Every registered server's REPL key (`buildCatalog`'s `jsName`): a key
+	 * depends on all the names it must not collide with, not just these.
+	 */
+	jsNames?: ReadonlyMap<string, string>
 }
 
 const MCPX_SERVERS_SKILL_NAME = 'mcpx-servers'
@@ -43,6 +50,9 @@ export function buildMcpxSkillMarkdown(
 ): string {
 	const projectLocal = options.projectLocal ?? true
 	const first = servers[0]!
+	const jsFirst =
+		options.jsNames?.get(first) ??
+		assignJsNames(servers, { kind: 'server', reserved: ['fs'] }).get(first)!
 	const serverList = servers.map((server) => `- ${server}`).join('\n')
 	const description = projectLocal
 		? `Use this project's approved MCP servers through mcpx: ${servers.join(', ')}. Trigger when inspecting or operating services backed by these servers.`
@@ -83,7 +93,7 @@ Tools are async functions in the stateless REPL, \`mcpx.<server>.<tool>(input, o
 
 \`\`\`bash
 mcpx repl --code - <<'JS'
-const issues = await mcpx.${toJs(first)}.<tool>({ /* input */ })
+const issues = await mcpx.${jsFirst}.<tool>({ /* input */ })
 await mcpx.fs.writeJson('issues.json', issues)
 { count: issues.length }
 JS
@@ -97,11 +107,6 @@ JS
 
 Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; registration and accounts (\`server.*\`, \`account.*\`) are the user's. Start at \`mcpx --help\` for anything else.
 ${troubleshooting}`
-}
-
-/** A server's REPL module key as `tool.peek` prints it (no collision check). */
-function toJs(server: string): string {
-	return toJsName(server, 'server')
 }
 
 export function buildInstallReferenceMarkdown(): string {
@@ -156,12 +161,15 @@ export function buildAddCommand(
 			transport: 'stdio',
 			command: declaration.command,
 		}
-		if (declaration.args?.length) input.args = declaration.args
+		if (declaration.args?.length) input.args = redactArgs(declaration.args).args
 		return `mcpx server.add ${shellQuote(JSON.stringify(input))}`
 	}
 
 	if (!declaration.url) return undefined
-	const input: Record<string, unknown> = { server: name, url: declaration.url }
+	const input: Record<string, unknown> = {
+		server: name,
+		url: committableUrl(declaration.url).url,
+	}
 	// Only env:NAME is safe to commit. Literal/stored bearer values stay in the
 	// credential store and are surfaced as a "ask the user" note instead.
 	const bearer = bearerEnvAccounts(declaration)
@@ -169,6 +177,7 @@ export function buildAddCommand(
 		input.bearer = `env:${bearer[0]![1]}`
 		if (bearer[0]![0] !== 'default') input.account = bearer[0]![0]
 	} else if (bearer.length > 1) {
+		// A record pins its first Account: put the pinned one first.
 		input.bearer = Object.fromEntries(
 			bearer.map(([account, env]) => [account, `env:${env}`]),
 		)
@@ -180,6 +189,82 @@ export function buildAddCommand(
 			`mcpx account.select ${shellQuote(JSON.stringify({ server: name, strategy }))}`,
 		)
 	return commands.join('\n')
+}
+
+/** The pinned Account, when the declaration pins one. */
+function pinnedAccount(
+	declaration: SkillServerDeclaration,
+): string | undefined {
+	const selection = declaration.auth?.selection
+	return selection?.strategy === 'pinned' ? selection.account : undefined
+}
+
+/**
+ * A URL safe to commit: its query string and fragment can carry credentials
+ * (`?api_key=…`), so they are left out and the user is asked for them.
+ */
+function committableUrl(raw: string): { url: string; stripped: boolean } {
+	const cut = raw.search(/[?#]/)
+	return cut === -1
+		? { url: raw, stripped: false }
+		: { url: raw.slice(0, cut), stripped: true }
+}
+
+/** Flags whose value is a credential: `--token X`, `--api-key=X`, `-p X`. */
+const SECRET_FLAG_RE =
+	/^--?(?:[\w-]*[-_])?(?:token|secret|password|passwd|pwd|api[-_]?key|apikey|key|auth|authorization|bearer|credentials?|pat|access[-_]?key|private[-_]?key|client[-_]?secret)$/i
+/** `NAME=value` where NAME names a credential. */
+const SECRET_ASSIGN_RE =
+	/^([A-Za-z_][\w-]*(?:token|secret|password|passwd|api[-_]?key|apikey|auth|bearer|credentials?|private[-_]?key|access[-_]?key))=(.+)$/i
+/** Values that are credentials whatever flag carries them. */
+const SECRET_VALUE_RE =
+	/^(?:Bearer\s+\S+|sk-[\w-]{8,}|gh[opsu]_\w{16,}|github_pat_\w{16,}|xox[abpors]-[\w-]{8,}|AKIA[0-9A-Z]{12,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)$/
+
+/** Stdio args with credential values replaced by `<secret>` and URL queries cut. */
+function redactArgs(args: readonly string[]): {
+	args: string[]
+	redacted: boolean
+} {
+	let redacted = false
+	const out: string[] = []
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index]!
+		const flag = /^(--?[\w-]+)=(.*)$/.exec(arg)
+		if (flag && SECRET_FLAG_RE.test(flag[1]!)) {
+			out.push(`${flag[1]}=<secret>`)
+			redacted = true
+			continue
+		}
+		const assign = SECRET_ASSIGN_RE.exec(arg)
+		if (assign) {
+			out.push(`${assign[1]}=<secret>`)
+			redacted = true
+			continue
+		}
+		if (SECRET_VALUE_RE.test(arg)) {
+			out.push('<secret>')
+			redacted = true
+			continue
+		}
+		if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) {
+			const url = committableUrl(arg)
+			out.push(url.url)
+			redacted ||= url.stripped
+			continue
+		}
+		out.push(arg)
+		const next = args[index + 1]
+		if (
+			SECRET_FLAG_RE.test(arg) &&
+			next !== undefined &&
+			!next.startsWith('-')
+		) {
+			out.push('<secret>')
+			redacted = true
+			index++
+		}
+	}
+	return { args: out, redacted }
 }
 
 export function buildServersReferenceMarkdown(
@@ -209,12 +294,15 @@ mcpx server.list
 
 If that command is missing, read [install.md](install.md) first. Otherwise
 compare its servers against the project-approved ones in \`SKILL.md\`. Each
-server is in one of three states:
+server is in one of four states:
 
 - **Not registered** — absent from \`server.list\`. Register it below.
-- **Registered, no tools** — \`tools: 0\` with \`status: reauth-required\` or
-  \`unreachable\`. Do not re-add it: see [Authenticate](#authenticate), or retry
-  the listing with \`mcpx server.refresh "{ server: '<server>' }"\`.
+- **Must sign in** — \`status: reauth-required\`, whatever its tool count
+  (cached tools stay listed but cannot be called). Do not re-add it: see
+  [Authenticate](#authenticate).
+- **Unreachable** — \`status: unreachable\`. Do not re-add it: retry the
+  listing with \`mcpx server.refresh "{ server: '<server>' }"\`; if it still
+  fails, the server (or the network, or a local command) is down.
 - **Ready** — \`status: ok\` and a tool count. Return to the skill.
 
 ## Register missing servers
@@ -256,7 +344,10 @@ export async function writeMcpxSkill(
 	await Promise.all([
 		fs.writeFile(
 			path.join(skillDir, 'SKILL.md'),
-			buildMcpxSkillMarkdown(input.servers),
+			buildMcpxSkillMarkdown(
+				input.servers,
+				input.jsNames ? { jsNames: input.jsNames } : {},
+			),
 			'utf8',
 		),
 		fs.writeFile(
@@ -315,7 +406,7 @@ function renderServerSection(
 	declaration: SkillServerDeclaration | undefined,
 ): string {
 	const command = declaration ? buildAddCommand(name, declaration) : undefined
-	const notes = declaration ? serverNotes(declaration) : []
+	const notes = declaration ? serverNotes(name, declaration) : []
 	const body = command
 		? ['```bash', command, '```', ...notes.map((note) => `\n${note}`)].join(
 				'\n',
@@ -328,15 +419,28 @@ ${body}
 `
 }
 
-function serverNotes(declaration: SkillServerDeclaration): string[] {
+function serverNotes(
+	name: string,
+	declaration: SkillServerDeclaration,
+): string[] {
 	if (declaration.transport === 'stdio') {
-		if (!hasLocalPath(declaration)) return []
-		return [
-			'Stdio `command`/`args` may contain machine-local paths. If a path does not exist here, ask the user for the equivalent path on this machine.',
-		]
+		const notes: string[] = []
+		if (hasLocalPath(declaration))
+			notes.push(
+				'Stdio `command`/`args` may contain machine-local paths. If a path does not exist here, ask the user for the equivalent path on this machine.',
+			)
+		if (redactArgs(declaration.args ?? []).redacted)
+			notes.push(
+				'Credential-looking arguments were replaced with `<secret>` (and URL queries left out). Ask the user for the real values; never commit them.',
+			)
+		return notes
 	}
 
 	const notes: string[] = []
+	if (declaration.url && committableUrl(declaration.url).stripped)
+		notes.push(
+			"The URL's query string was left out: it can carry credentials. Ask the user for the full URL.",
+		)
 	const envNames = bearerEnvNames(declaration)
 	if (envNames.length > 0) {
 		const listed = envNames.map((name) => `\`${name}\``).join(', ')
@@ -349,6 +453,16 @@ function serverNotes(declaration: SkillServerDeclaration): string[] {
 			"This server requires a bearer token that was not stored as an environment reference. Ask the user for the token and set `bearer: 'env:NAME'` or a literal bearer value in the `server.add` input.",
 		)
 	}
+	const pinned = pinnedAccount(declaration)
+	const envAccounts = bearerEnvAccounts(declaration).map(([account]) => account)
+	if (
+		pinned &&
+		(declaration.auth?.accounts?.length ?? 0) > 1 &&
+		!envAccounts.includes(pinned)
+	)
+		notes.push(
+			`Calls run as account \`${pinned}\` by default. Once its token is added (\`mcpx account.add\`), the user restores that default: \`mcpx account.select ${shellQuote(JSON.stringify({ server: name, account: pinned }))}\`.`,
+		)
 	return notes
 }
 
@@ -363,7 +477,9 @@ function bearerEnvAccounts(
 		if (source?.kind === 'env' && source.name)
 			result.push([account, source.name])
 	}
-	return result
+	// The pinned Account goes first: `server.add` pins a record's first.
+	const pinned = pinnedAccount(declaration)
+	return result.sort(([a], [b]) => Number(b === pinned) - Number(a === pinned))
 }
 
 function bearerEnvNames(declaration: SkillServerDeclaration): string[] {

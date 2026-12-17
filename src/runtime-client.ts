@@ -4,8 +4,17 @@ import type {
 	RuntimeIntent,
 } from './runtime-protocol'
 
-import { connectDaemonSocket, ensureDaemon } from './daemon-client'
-import { readJsonLines, requestJsonLine, writeJsonLine } from './daemon-io'
+import {
+	connectDaemonSocket,
+	ensureDaemon,
+	HELLO_TIMEOUT_MS,
+} from './daemon-client'
+import {
+	abortError,
+	readJsonLines,
+	requestJsonLine,
+	writeJsonLine,
+} from './daemon-io'
 import { helloMessage } from './daemon-protocol'
 
 export async function requestRuntime(
@@ -22,13 +31,16 @@ export async function requestRuntime(
 		signal?: AbortSignal
 	} = {},
 ): Promise<unknown> {
-	options.signal?.throwIfAborted()
-	if (options.start ?? true) await ensureDaemon(mainPath)
-	const socket = await connectDaemonSocket()
+	if (options.signal?.aborted) throw abortError(options.signal)
+	if (options.start ?? true) await ensureDaemon(mainPath, options.signal)
+	const socket = await connectDaemonSocket(options.signal)
 	const abort = () => socket.destroy(abortError(options.signal))
 	options.signal?.addEventListener('abort', abort, { once: true })
 	try {
-		const hello = await requestJsonLine(socket, helloMessage())
+		const hello = await requestJsonLine(socket, helloMessage(), {
+			timeoutMs: HELLO_TIMEOUT_MS,
+			...(options.signal ? { signal: options.signal } : {}),
+		})
 		if (!isCompatibleHello(hello)) {
 			throw new Error('Invalid MCP Runtime handshake.')
 		}
@@ -95,15 +107,6 @@ export async function requestRuntime(
 		options.signal?.removeEventListener('abort', abort)
 		socket.end()
 	}
-}
-
-function abortError(signal: AbortSignal | undefined): Error {
-	const error = new Error('The call was cancelled.') as Error & {
-		code?: string
-	}
-	error.code = 'cancelled'
-	if (signal?.reason !== undefined) error.cause = signal.reason
-	return error
 }
 
 async function respondToInput(

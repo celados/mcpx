@@ -42,9 +42,11 @@ JS
 
 ## When a call fails
 
-- `SERVER_NOT_FOUND` / `UNKNOWN_TOOL` — check spelling with `server.list` / `tool.search`; `did_you_mean` lists close names. mcpx re-lists a server once before calling a tool unknown.
+- `SERVER_NOT_FOUND` / `UNKNOWN_TOOL` — check spelling with `server.list` / `tool.search`; `did_you_mean` lists close names. mcpx re-lists a server once (when the call runs, not for code that never runs) before calling a tool unknown.
 - `REAUTH_REQUIRED` — the user signs in: `mcpx account.login "{ server: '<server>' }"` (browser, needs their terminal).
-- `NO_TOOLS` — the server was unreachable when last listed: `mcpx server.refresh "{ server: '<server>' }"`.
+- `SERVER_UNREACHABLE` / `NO_TOOLS` — the server could not list its tools (now, or when last listed): `mcpx server.refresh "{ server: '<server>' }"`.
+- `SCHEMA_CHANGED` — the tool changed while the run went on (another tool behind the name, or a read became a write); nothing was sent. Peek it again, then rerun.
+- `FILE_TOO_LARGE` — `mcpx.fs` reads at most 2 MB; process bigger files with your own tools.
 - A call that needs browser sign-in prints the URL on stderr and waits up to 5 minutes: share the URL with the user.
 
 ## Registering servers — `server.*`

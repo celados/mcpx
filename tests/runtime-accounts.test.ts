@@ -212,14 +212,16 @@ describe('Runtime accounts', () => {
 				account: 'typo',
 			}),
 		).toMatchObject({
+			kind: 'error',
+			error: {
+				code: 'operation-failed',
+				message: expect.stringContaining('Unknown account "typo"'),
+			},
+		})
+		// The caller's typo is not the server's health.
+		expect(await run(runtime, { op: 'registrySnapshot' })).not.toMatchObject({
 			result: {
-				status: 'completed',
-				failed: [
-					{
-						serverName: 'posthog',
-						message: expect.stringContaining('Unknown account "typo"'),
-					},
-				],
+				servers: { posthog: { refreshStatus: { status: 'unreachable' } } },
 			},
 		})
 	})

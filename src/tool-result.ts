@@ -42,6 +42,8 @@ export type RuntimeCallResponse = {
 	result: unknown
 	notifications: McpNotification[]
 	toolsChanged?: boolean
+	/** The Runtime re-listed the tools after `toolsChanged`. */
+	toolsRefreshed?: boolean
 	account?: string
 }
 

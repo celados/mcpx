@@ -2,8 +2,7 @@ import { domainError, group, inputError } from '@celados/argc'
 import { cancel, isCancel, multiselect } from '@clack/prompts'
 import * as v from 'valibot'
 
-import type { RegistryView } from '../catalog'
-
+import { buildCatalog, type RegistryView } from '../catalog'
 import { cancelled, fetchRegistry } from '../runtime-access'
 import {
 	buildMcpxSkillMarkdown,
@@ -59,6 +58,13 @@ export async function installSkill(
 	input: { servers?: string | string[]; show?: string },
 ): Promise<string> {
 	const available = Object.keys(registry.servers).sort()
+	// The REPL keys `tool.peek` prints, collisions resolved across every server.
+	const jsNames = new Map(
+		buildCatalog(registry).servers.map((server) => [
+			server.name,
+			server.jsName,
+		]),
+	)
 	if (!available.length)
 		throw domainError('NO_SERVERS', 'No MCP servers are registered.', {
 			hint: `mcpx server.add "{ server: '<name>', url: '<url>' }"`,
@@ -74,6 +80,7 @@ export async function installSkill(
 			)
 		return buildMcpxSkillMarkdown(known([input.show.trim()], available), {
 			projectLocal: false,
+			jsNames,
 		})
 	}
 	const servers =
@@ -84,6 +91,7 @@ export async function installSkill(
 		cwd,
 		servers,
 		declarations: registry.servers,
+		jsNames,
 	})
 	return `Wrote ${dir}\n`
 }

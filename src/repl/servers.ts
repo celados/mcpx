@@ -1,14 +1,21 @@
-// Every registered server as one dynamic pack, rebuilt from the registry
+// Every registered server as one dynamic pack, built from the cached registry
 // snapshot each turn: `mcpx.<jsServer>.<jsTool>(input?, opts?)`. Bindings are
 // plain data built from the cached tool list — no compilation: the input is
 // checked against the tool's own JSON Schema here, and `tool.peek` is its
 // documentation (`host.docHint`).
 //
-// `host.lint` runs first and records the `mcpx.<server>.<tool>` paths the code
-// names; a path the cache does not know triggers one schema refresh, and a
-// path still unknown mounts a stub that fails with the right error
-// (`SERVER_NOT_FOUND`, `UNKNOWN_TOOL`, `REAUTH_REQUIRED`, `NO_TOOLS`) instead
-// of a bare "not a function".
+// The mount never asks a server anything: what the code names is bound from
+// the cache as it stands, so a line that never runs (`if (false) …`) never
+// signs in, refreshes or renames a tool. `host.lint` records the
+// `mcpx.<server>.<tool>` paths the code names; one the cache does not know
+// gets a placeholder that refreshes the server when — and only when — it is
+// called, then runs the tool or fails with the reason (`SERVER_NOT_FOUND`,
+// `UNKNOWN_TOOL`, `REAUTH_REQUIRED`, `SERVER_UNREACHABLE`, `NO_TOOLS`).
+//
+// A refresh never changes what a bound name does: a call whose cached schema
+// rejects the input is judged again against a fresh listing, but only if the
+// name still reaches the same MCP tool with the same effect; otherwise it
+// stops with `SCHEMA_CHANGED` before anything is sent.
 import type {
 	Call,
 	DynamicPack,
@@ -34,7 +41,13 @@ import {
 import { notificationModeFromEnv } from '../daemon-protocol'
 import { validateInput, type SchemaIssue } from '../json-schema'
 import { assertAccountName, isJsName } from '../names'
-import { fetchRegistry, refreshSchemas, runtime } from '../runtime-access'
+import {
+	fetchRegistry,
+	refreshFailureError,
+	refreshSchemas,
+	runtime,
+	type Refreshed,
+} from '../runtime-access'
 import {
 	isMcpToolResult,
 	isRuntimeCallResponse,
@@ -42,16 +55,23 @@ import {
 	toolResultValue,
 	type RuntimeCallResponse,
 } from '../tool-result'
+import { replTimeoutMs } from './turn'
 
 /** `mcpx.<server>.<tool>` (or just `mcpx.<server>`) paths the code names. */
-const referenced = new Map<string, Set<string>>()
-/** Refreshes that failed this turn, by server: what its stubs report. */
-const refreshFailures = new Map<string, Error>()
+type References = Map<string, Set<string>>
+
+/**
+ * The hand-off from `host.lint` to the mount of the same turn: lint runs just
+ * before the surface is assembled, and the mount takes (and clears) it, so no
+ * turn sees another's references.
+ */
+let pending: References | undefined
 
 type Node = Record<string, unknown> & { type?: string }
 
 /** `host.lint`: remember the static `mcpx.<a>.<b>` paths in the program. */
 export function noteReferences(ast: unknown): void {
+	const references: References = new Map()
 	const visit = (node: unknown, depth: number): void => {
 		if (!node || typeof node !== 'object' || depth > 400) return
 		if (Array.isArray(node)) {
@@ -59,11 +79,12 @@ export function noteReferences(ast: unknown): void {
 			return
 		}
 		const record = node as Node
-		if (record.type === 'MemberExpression') note(record)
+		if (record.type === 'MemberExpression') note(references, record)
 		for (const [key, value] of Object.entries(record))
 			if (key !== 'loc' && key !== 'range') visit(value, depth + 1)
 	}
 	visit(ast, 0)
+	pending = references
 }
 
 function propertyName(member: Node): string | undefined {
@@ -75,12 +96,12 @@ function propertyName(member: Node): string | undefined {
 	return undefined
 }
 
-function note(member: Node): void {
+function note(references: References, member: Node): void {
 	const object = member.object as Node | undefined
 	if (object?.type === 'Identifier' && object.name === 'mcpx') {
 		const server = propertyName(member)
-		if (server && server !== 'fs' && !referenced.has(server))
-			referenced.set(server, new Set())
+		if (server && server !== 'fs' && !references.has(server))
+			references.set(server, new Set())
 		return
 	}
 	if (object?.type !== 'MemberExpression') return
@@ -89,9 +110,9 @@ function note(member: Node): void {
 	const server = propertyName(object)
 	const tool = propertyName(member)
 	if (!server || !tool || server === 'fs') return
-	const tools = referenced.get(server) ?? new Set<string>()
+	const tools = references.get(server) ?? new Set<string>()
 	tools.add(tool)
-	referenced.set(server, tools)
+	references.set(server, tools)
 }
 
 /** `{ account?, raw? }` — closed, so a typo fails before the call. */
@@ -112,25 +133,60 @@ const CALL_SIGNATURE: Signature = {
 		},
 	],
 }
-const OPEN_SIGNATURE: Signature = {
-	params: [],
-	rest: { name: 'args', shape: { kind: 'unknown' } },
-}
 
 type CallOptions = { account?: string; raw?: boolean }
 
 type Tree = Record<string, Record<string, unknown>>
 
+/**
+ * What one turn learns from servers: each `(server, account)` is listed at
+ * most once, however many calls ask.
+ */
+class TurnSchemas {
+	readonly #listings = new Map<string, Promise<Refreshed>>()
+
+	refresh(
+		server: string,
+		account: string | undefined,
+		signal: AbortSignal,
+	): Promise<Refreshed> {
+		const key = `${server}\u0000${account ?? ''}`
+		let listing = this.#listings.get(key)
+		if (!listing) {
+			listing = refreshSchemas([server], { account, signal })
+			this.#listings.set(key, listing)
+		}
+		return listing
+	}
+
+	/** The server after one listing, or the error its failed listing means. */
+	async server(
+		name: string,
+		account: string | undefined,
+		signal: AbortSignal,
+	): Promise<CatalogServer | undefined> {
+		const refreshed = await this.refresh(name, account, signal)
+		const failure = refreshed.failed.get(name)
+		if (failure) throw refreshFailureError(failure, account)
+		return buildCatalog(refreshed.registry).server(name)
+	}
+}
+
 /** The `dynamicModules` loader: every registered server in one pack. */
 export async function mountServers(): Promise<{ packs: DynamicPack[] }> {
-	const catalog = await resolveCatalog()
+	const references = pending ?? new Map()
+	pending = undefined
+	const catalog = buildCatalog(
+		await fetchRegistry(AbortSignal.timeout(replTimeoutMs())),
+	)
+	const turn = new TurnSchemas()
 	const modules: Tree = {}
 	const ops: OpBinding[] = []
 	const mount = (
 		key: string,
 		name: string,
 		fn: (call: Call<McpxTurn>, ...args: unknown[]) => unknown,
-		binding: Pick<OpBinding, 'signature' | 'ref'> & { effect?: 'write' },
+		binding: Pick<OpBinding, 'ref'> & { effect?: 'write' },
 	) => {
 		const module = (modules[key] ??= {})
 		if (Object.hasOwn(module, name) || !isJsName(name)) return
@@ -140,6 +196,7 @@ export async function mountServers(): Promise<{ packs: DynamicPack[] }> {
 			module: key,
 			path: [name],
 			inject: true,
+			signature: CALL_SIGNATURE,
 			...binding,
 		})
 	}
@@ -149,38 +206,36 @@ export async function mountServers(): Promise<{ packs: DynamicPack[] }> {
 				server.jsName,
 				tool.jsName,
 				(call, input, opts) =>
-					callTool(call, tool, input, opts as CallOptions | undefined),
+					callBound(call, turn, tool, input, opts as CallOptions | undefined),
 				{
-					signature: CALL_SIGNATURE,
 					ref: refOf(tool),
 					...(tool.effect === 'read' ? {} : { effect: 'write' as const }),
 				},
 			)
-	// Named but unknown even after the refresh: fail with the reason.
-	for (const [name, tools] of referenced) {
+	// Named but not in the cache: a placeholder that asks the server when called.
+	for (const [name, tools] of references) {
 		const server = catalog.server(name)
 		const key = server?.jsName ?? name
 		if (!isJsName(key, 'server')) continue
 		if (!server && catalog.servers.some((s) => s.jsName === key)) continue
 		for (const tool of tools) {
 			if (server && findTool(server, tool)) continue
-			// A failed refresh is a failure to report, not a verdict on the tool;
-			// a server that must sign in cannot say whether the tool exists.
-			const error = () => {
-				if (!server) return serverNotFound(catalog, name)
-				const failure = refreshFailures.get(server.name)
-				if (failure) return failure
-				return server.status === 'reauth-required' || !server.tools.length
-					? noToolsError(server)
-					: unknownTool(server, tool)
-			}
 			mount(
 				key,
 				tool,
-				() => {
-					throw error()
+				(call, input, opts) => {
+					if (!server) throw serverNotFound(catalog, name)
+					return callUnknown(
+						call,
+						turn,
+						server.name,
+						tool,
+						input,
+						opts as CallOptions | undefined,
+					)
 				},
-				{ signature: OPEN_SIGNATURE, ref: `${server?.name ?? name}::${tool}` },
+				// Its effect is unknown until the server answers: it may journal one.
+				{ ref: `${server?.name ?? name}::${tool}`, effect: 'write' },
 			)
 		}
 	}
@@ -205,83 +260,117 @@ function refOf(tool: CatalogTool): string {
 	return `${tool.server}::${tool.name}`
 }
 
-/**
- * The registry, refreshed once for servers whose referenced tools the cache
- * does not know (ADR 0011: the cache is a hint). A refresh that fails keeps
- * the cached verdict; the stub reports it.
- */
-async function resolveCatalog(): Promise<Catalog> {
-	let catalog = buildCatalog(await fetchRegistry())
-	const stale = [...referenced]
-		.map(([name, tools]) => ({ server: catalog.server(name), tools }))
-		.filter(
-			(entry): entry is { server: CatalogServer; tools: Set<string> } =>
-				!!entry.server &&
-				[...entry.tools].some((tool) => !findTool(entry.server!, tool)),
-		)
-		.map((entry) => entry.server.name)
-	if (stale.length) {
-		try {
-			catalog = buildCatalog(await refreshSchemas(stale))
-		} catch (error) {
-			for (const server of stale) refreshFailures.set(server, error as Error)
-		}
-	}
-	return catalog
+function accountOf(opts: CallOptions | undefined): string | undefined {
+	return opts?.account === undefined
+		? undefined
+		: assertAccountName(opts.account)
 }
 
-/** Servers already refreshed this turn after a schema mismatch. */
-const resynced = new Map<string, Promise<Catalog | undefined>>()
-
-/**
- * The input's issues under the tool's schema — judged again against a fresh
- * listing when the cached schema rejects it, so a stale cache never refuses a
- * call the server would take.
- */
-async function inputIssues(
-	tool: CatalogTool,
-	input: Record<string, unknown>,
-	signal: AbortSignal,
-): Promise<SchemaIssue[]> {
-	const issues = validateInput(tool.inputSchema, input)
-	if (!issues.length) return issues
-	let fresh = resynced.get(tool.server)
-	if (!fresh) {
-		fresh = refreshSchemas([tool.server], { signal }).then(
-			(registry) => buildCatalog(registry),
-			() => undefined,
-		)
-		resynced.set(tool.server, fresh)
-	}
-	const server = (await fresh)?.server(tool.server)
-	const current = server && findTool(server, tool.name)
-	return current ? validateInput(current.inputSchema, input) : issues
-}
-
-async function callTool(
+/** A tool the cache knew when the turn began. */
+async function callBound(
 	call: Call<McpxTurn>,
-	tool: CatalogTool,
+	turn: TurnSchemas,
+	bound: CatalogTool,
 	input: unknown,
 	opts: CallOptions | undefined,
 ): Promise<unknown> {
 	call.check()
-	const label = `${tool.server}.${tool.name}`
-	const account =
-		opts?.account === undefined ? undefined : assertAccountName(opts.account)
+	const account = accountOf(opts)
 	const args = (input ?? {}) as Record<string, unknown>
-	const issues = await inputIssues(tool, args, call.signal)
-	if (issues.length)
-		throw new ReplError(
-			'INVALID_ARGUMENTS',
-			`Invalid input for ${label}: ${issues
-				.slice(0, 5)
-				.map((issue) => `${issue.at} ${issue.message}`)
-				.join(
-					'; ',
-				)}${issues.length > 5 ? ` (+${issues.length - 5} more)` : ''}`,
-			{ ref: refOf(tool), data: { issues } },
-		)
+	let tool = bound
+	let issues = validateInput(bound.inputSchema, args)
+	// The cache is a hint (ADR 0011): ask the server before refusing the input.
+	if (issues.length) {
+		const server = await turn.server(bound.server, account, call.signal)
+		tool = sameTool(bound, server)
+		issues = validateInput(tool.inputSchema, args)
+	}
+	if (issues.length) throw invalidArguments(tool, issues)
+	return dispatch(call, tool, args, account, opts)
+}
+
+/**
+ * The refreshed tool, if the bound name still reaches the same MCP tool with
+ * the same effect. Anything else is a different call than the code was
+ * written against: never send it, least of all a write without its receipt.
+ */
+function sameTool(
+	bound: CatalogTool,
+	server: CatalogServer | undefined,
+): CatalogTool {
+	const current = server?.tools.find((tool) => tool.name === bound.name)
+	const named = server?.tools.find((tool) => tool.jsName === bound.jsName)
+	const change = !current
+		? `the server no longer lists ${bound.name}`
+		: named?.name !== bound.name
+			? `${bound.jsServer}.${bound.jsName} now names ${named ? named.name : 'no tool'}`
+			: current.effect !== bound.effect
+				? `its effect changed from ${bound.effect} to ${current.effect}`
+				: undefined
+	if (!change) return current!
+	throw new ReplError(
+		'SCHEMA_CHANGED',
+		`${bound.server}.${bound.name} changed while this turn ran (${change}); nothing was sent. Read its signature again and rerun.`,
+		{
+			ref: refOf(bound),
+			hint: `mcpx tool.peek "{ server: '${bound.server}', tools: '${bound.name}' }"`,
+			data: {
+				server: bound.server,
+				tool: bound.name,
+				...(current
+					? { effect: { was: bound.effect, now: current.effect } }
+					: {}),
+			},
+		},
+	)
+}
+
+/** A tool the cache did not know: list the server now, then call it. */
+async function callUnknown(
+	call: Call<McpxTurn>,
+	turn: TurnSchemas,
+	serverName: string,
+	name: string,
+	input: unknown,
+	opts: CallOptions | undefined,
+): Promise<unknown> {
 	call.check()
+	const account = accountOf(opts)
+	const server = await turn.server(serverName, account, call.signal)
+	if (!server)
+		throw new ReplError('SERVER_NOT_FOUND', `${serverName} was removed.`)
+	const tool = findTool(server, name)
+	if (!tool)
+		throw server.status === 'reauth-required' || !server.tools.length
+			? noToolsError(server)
+			: unknownTool(server, name)
+	const args = (input ?? {}) as Record<string, unknown>
+	const issues = validateInput(tool.inputSchema, args)
+	if (issues.length) throw invalidArguments(tool, issues)
+	return dispatch(call, tool, args, account, opts)
+}
+
+function invalidArguments(tool: CatalogTool, issues: SchemaIssue[]): ReplError {
+	return new ReplError(
+		'INVALID_ARGUMENTS',
+		`Invalid input for ${tool.server}.${tool.name}: ${issues
+			.slice(0, 5)
+			.map((issue) => `${issue.at} ${issue.message}`)
+			.join('; ')}${issues.length > 5 ? ` (+${issues.length - 5} more)` : ''}`,
+		{ ref: refOf(tool), data: { issues } },
+	)
+}
+
+/** Send the call; a write or unannotated tool goes through the effect journal. */
+async function dispatch(
+	call: Call<McpxTurn>,
+	tool: CatalogTool,
+	args: Record<string, unknown>,
+	account: string | undefined,
+	opts: CallOptions | undefined,
+): Promise<unknown> {
+	call.check()
+	const label = `${tool.server}.${tool.name}`
 	const meta = {
 		server: tool.server,
 		tool: tool.name,
@@ -309,14 +398,7 @@ async function callTool(
 	let response: RuntimeCallResponse
 	if (tool.effect === 'read') response = await send()
 	else {
-		const reservation = call.effect({
-			op: label,
-			summary: {
-				server: tool.server,
-				tool: tool.name,
-				...(account ? { account } : {}),
-			},
-		})
+		const reservation = call.effect({ op: label, summary: meta })
 		try {
 			response = await reservation.dispatch(send)
 		} catch (error) {
@@ -333,7 +415,7 @@ async function callTool(
 			failed ? { kind: 'unknown', reason: 'unverified' } : { kind: 'applied' },
 		)
 	}
-	disclose(call, label, response)
+	disclose(call, tool, response)
 	const ran = response.account ?? account
 	return opts?.raw === true
 		? response.result
@@ -345,17 +427,20 @@ async function callTool(
 
 function disclose(
 	call: Call<McpxTurn>,
-	label: string,
+	tool: CatalogTool,
 	response: RuntimeCallResponse,
 ): void {
+	const label = `${tool.server}.${tool.name}`
 	if (response.account)
 		call.notice(`${label} ran as account ${response.account}`)
 	for (const line of notificationNotices(label, response.notifications))
 		call.notice(line)
 	if (response.toolsChanged) {
-		const server = label.slice(0, label.indexOf('.'))
+		const quoted = `{ server: '${tool.server}' }`
 		call.notice(
-			`${server} changed its tools; the cache is refreshed: mcpx tool.list "{ server: '${server}' }"`,
+			response.toolsRefreshed
+				? `${tool.server} changed its tools; the cache is refreshed: mcpx tool.list "${quoted}"`
+				: `${tool.server} changed its tools; the cache could not be refreshed: mcpx server.refresh "${quoted}"`,
 		)
 	}
 }

@@ -5,6 +5,7 @@ import type {
 	McpTool,
 	ServerConfig,
 	ServerListing,
+	ServerRefreshStatus,
 	ToolDefinition,
 } from './types'
 
@@ -30,11 +31,56 @@ type DiscoverServerOptions = {
 	  }
 )
 
+/**
+ * The server's first listing. Its outcome is recorded as the server's
+ * `refreshStatus`, exactly as a later refresh records it, so a server whose
+ * first listing failed never reads as `ok`.
+ */
 export async function discoverServer(
 	options: DiscoverServerOptions,
 ): Promise<DiscoveryResult> {
-	if (options.transport === 'stdio') return discoverStdioServer(options)
+	const result =
+		options.transport === 'stdio'
+			? await discoverStdioServer(options)
+			: await discoverHttpServer(options)
+	result.server.refreshStatus = refreshStatus(
+		DISCOVERY_STATUS[result.status],
+		result.server.discoveredAt ?? new Date().toISOString(),
+		result.status === 'ready' ? undefined : result.message,
+	)
+	return result
+}
 
+const DISCOVERY_STATUS: Record<
+	DiscoveryResult['status'],
+	ServerRefreshStatus['status']
+> = {
+	ready: 'ok',
+	'auth-required': 'reauth-required',
+	unreachable: 'unreachable',
+}
+
+/** A listing that failed: a refused credential, or anything else. */
+export function failedStatus(code: string): 'reauth-required' | 'unreachable' {
+	return code === 'reauth-required' ? 'reauth-required' : 'unreachable'
+}
+
+/** The `refreshStatus` every listing — first or later — leaves behind. */
+export function refreshStatus(
+	status: ServerRefreshStatus['status'],
+	checkedAt: string,
+	message?: string,
+): ServerRefreshStatus {
+	return {
+		checkedAt,
+		status,
+		...(status !== 'ok' && message ? { message } : {}),
+	}
+}
+
+async function discoverHttpServer(
+	options: DiscoverServerOptions & { transport?: 'http' },
+): Promise<DiscoveryResult> {
 	const url = new URL(options.url)
 	const configuredAuth = authFromBearerValues(options.bearer, options.account)
 	const server: ServerConfig = {
@@ -116,7 +162,7 @@ export function observedSchema(
 	const schema: ServerSchemaState = {
 		tools: normalizeTools(listing.tools),
 		discoveredAt: checkedAt,
-		refreshStatus: { checkedAt, status: 'ok' },
+		refreshStatus: refreshStatus('ok', checkedAt),
 	}
 	if (listing.description) schema.description = listing.description
 	return schema
