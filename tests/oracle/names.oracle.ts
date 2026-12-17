@@ -1,34 +1,30 @@
 /**
  * Oracle suite for `src/names.ts`: server name validation, account name
- * validation, CLI command-name normalization, and tool-to-command collision
- * detection.
+ * validation, and REPL JS-name normalization and collision-free assignment.
  *
  * This suite owns the public naming contracts used across the Declared Registry,
- * Credential Store, and CLI router:
+ * Credential Store, and REPL mount:
  * - `assertServerName(name)` accepts trimmed ASCII identifiers starting with a
  *   letter and containing only `[A-Za-z0-9_-]`, where every `-` joins two
- *   non-empty segments (no trailing `-`, no `--`): the name must be a valid
- *   argc command key, or the whole CLI router fails to build.
+ *   non-empty segments (no trailing `-`, no `--`).
  * - `assertAccountName(name)` normalizes trimmed input to lowercase, requires
  *   1..64 characters starting with `[a-z0-9]` and using `[a-z0-9._@-]`, and
  *   rejects keys present on `Object.prototype` (prototype-shadowing defense).
- * - `toCommandName(toolName)` produces a canonical non-empty lowercase CLI
- *   command slug (falling back to `'tool'` when no `[a-z0-9_-]` survives,
- *   prefixing `t_` when the slug starts with a digit), is idempotent
- *   (`toCommandName(toCommandName(x)) === toCommandName(x)`), and always
- *   yields a valid argc command key.
- * - `assignCommandNames(toolNames)` maps every input tool name to its canonical
- *   command name, allows identical duplicate tool names idempotently, and MUST
- *   reject any two distinct tool names that normalize to the same command name
- *   (including when one of them is the empty string `""` normalizing to `'tool'`).
+ * - `toJsName(name, kind)` maps a tool or server name to the JS identifier
+ *   it has in the REPL (`mcpx.<server>.<tool>`); `assignJsNames(names)` makes
+ *   those identifiers unique within a set (literal identifiers keep their name,
+ *   the rest take ordered `_2`, `_3` suffixes), never assigns a reserved or
+ *   `Object.prototype` key, and does not depend on input order.
  *
  * Authority: `GLOSSARY.md` (Account / Declared Registry), `docs/adr/0012-a-server-holds-named-accounts.md`,
  * and `src/names.ts` public API contract.
  *
  * Limits: Covers ASCII and representative Unicode/punctuation/whitespace inputs
  * within bounded lengths (up to 72 chars for account names, up to 24 chars for
- * server/tool names). Error message wording is not asserted beyond throwing an
- * Error on invalid input.
+ * server/tool names). Rejections are asserted by error code and the presence of
+ * an `mcpx …` hint; message wording is not asserted. `assignJsNames` resolves in
+ * default `sort()` code-unit order; a comparator `<=`/`>=` mutant is equivalent
+ * on distinct strings.
  */
 import {
 	differs,
@@ -43,12 +39,40 @@ import fc from 'fast-check'
 import {
 	assertAccountName,
 	assertServerName,
-	assignCommandNames,
-	toCommandName,
+	assignJsNames,
+	isJsName,
+	toJsName,
+	type JsNameKind,
 } from '../../src/names'
 
-type NameOutcome = { ok: true; value: string } | { ok: false }
-type AssignOutcome = { ok: true; entries: [string, string][] } | { ok: false }
+type NameOutcome =
+	| { ok: true; value: string }
+	| { ok: false; code: unknown; hinted: boolean }
+
+/** Rejections are input errors that name their code and carry an `mcpx …` recovery hint. */
+const SERVER_REJECTED: NameOutcome = {
+	ok: false,
+	code: 'INVALID_SERVER_NAME',
+	hinted: true,
+}
+const ACCOUNT_REJECTED: NameOutcome = {
+	ok: false,
+	code: 'INVALID_ACCOUNT_NAME',
+	hinted: true,
+}
+
+/** Observes a thrown value as a rejection outcome without trusting its shape. */
+function rejection(error: unknown): NameOutcome {
+	const body =
+		error && typeof error === 'object' && 'body' in error
+			? (error.body as { code?: unknown; hint?: unknown } | undefined)
+			: undefined
+	return {
+		ok: false,
+		code: body?.code,
+		hinted: typeof body?.hint === 'string' && body.hint.startsWith('mcpx '),
+	}
+}
 
 const ASCII_LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const ASCII_LOWER = 'abcdefghijklmnopqrstuvwxyz'
@@ -85,32 +109,16 @@ function isAccountChar(ch: string): boolean {
  */
 function expectedServerName(raw: string): NameOutcome {
 	const trimmed = raw.trim()
-	if (trimmed.length === 0) return { ok: false }
+	if (trimmed.length === 0) return SERVER_REJECTED
 	const first = trimmed[0]
-	if (!first || !isAsciiLetter(first)) return { ok: false }
+	if (!first || !isAsciiLetter(first)) return SERVER_REJECTED
 	for (let i = 1; i < trimmed.length; i += 1) {
 		const ch = trimmed[i]
-		if (!ch || !isServerChar(ch)) return { ok: false }
+		if (!ch || !isServerChar(ch)) return SERVER_REJECTED
 		if (ch === '-' && (i === trimmed.length - 1 || trimmed[i + 1] === '-'))
-			return { ok: false }
+			return SERVER_REJECTED
 	}
 	return { ok: true, value: trimmed }
-}
-
-/**
- * Independent model of argc's command-key grammar (`@celados/argc`
- * `COMMAND_KEY_BODY_RE`): a head char `[A-Za-z_$]`, then `-`-joined non-empty
- * segments of `[A-Za-z0-9_$]`.
- */
-function isArgcCommandKey(key: string): boolean {
-	const isBodyChar = (ch: string) =>
-		isAsciiLetter(ch) || ASCII_DIGITS.includes(ch) || ch === '_' || ch === '$'
-	const head = key[0]
-	if (!head || !(isAsciiLetter(head) || head === '_' || head === '$'))
-		return false
-	return key
-		.split('-')
-		.every((segment) => segment.length > 0 && [...segment].every(isBodyChar))
 }
 
 /**
@@ -125,68 +133,106 @@ const PROTOTYPE_KEYS = new Set<string>([
 
 function expectedAccountName(raw: string): NameOutcome {
 	const normalized = raw.trim().toLowerCase()
-	if (normalized.length < 1 || normalized.length > 64) return { ok: false }
+	if (normalized.length < 1 || normalized.length > 64) return ACCOUNT_REJECTED
 	const first = normalized[0]
-	if (!first || !isAsciiLowerOrDigit(first)) return { ok: false }
+	if (!first || !isAsciiLowerOrDigit(first)) return ACCOUNT_REJECTED
 	for (let i = 1; i < normalized.length; i += 1) {
 		const ch = normalized[i]
-		if (!ch || !isAccountChar(ch)) return { ok: false }
+		if (!ch || !isAccountChar(ch)) return ACCOUNT_REJECTED
 	}
-	if (PROTOTYPE_KEYS.has(normalized)) return { ok: false }
+	if (PROTOTYPE_KEYS.has(normalized)) return ACCOUNT_REJECTED
 	return { ok: true, value: normalized }
 }
 
 /**
- * Independent character-by-character reference model for `toCommandName`.
- * Scans lowercase characters: keeps `[a-z0-9_-]`, collapses any non-matching
- * run or consecutive hyphens into a single `-`, strips leading/trailing `-`,
- * and falls back to `'tool'` when empty.
+ * Independent reference model for `toJsName`, one UTF-16 code unit at a time.
+ * Tool: every unit outside `[A-Za-z0-9_$]` becomes `_`; an empty result or
+ * one starting with a digit gets `t_`. Server: every unit outside
+ * `[A-Za-z0-9_]` becomes `_`; a leading ASCII letter is lower-cased, anything
+ * else gets `s_`; the key is cut to 48 units.
  */
-function expectedCommandName(raw: string): string {
-	const slug = commandSlug(raw)
-	if (slug.length === 0) return 'tool'
-	return ASCII_DIGITS.includes(slug[0]!) ? `t_${slug}` : slug
+function expectedJsName(raw: string, kind: JsNameKind): string {
+	let out = ''
+	for (let i = 0; i < raw.length; i += 1) {
+		const ch = raw[i]!
+		const keep =
+			isAsciiLetter(ch) ||
+			ASCII_DIGITS.includes(ch) ||
+			ch === '_' ||
+			(kind === 'tool' && ch === '$')
+		out += keep ? ch : '_'
+	}
+	if (kind === 'tool')
+		return out === '' || ASCII_DIGITS.includes(out[0]!) ? `t_${out}` : out
+	const head = out[0]
+	out =
+		head !== undefined && isAsciiLetter(head)
+			? head.toLowerCase() + out.slice(1)
+			: `s_${out}`
+	return out.slice(0, 48)
 }
 
-function commandSlug(raw: string): string {
-	const lower = raw.trim().toLowerCase()
-	const out: string[] = []
-	let pendingDash = false
-	for (const ch of lower) {
-		if (isAsciiLowerOrDigit(ch) || ch === '_') {
-			if (pendingDash && out.length > 0) out.push('-')
-			pendingDash = false
-			out.push(ch)
-		} else {
-			// Either '-' or any separator/non-ASCII char collapses into a single dash.
-			pendingDash = true
-		}
+/** Independent model of the two JS grammars the REPL accepts. */
+function expectedValidJs(name: string, kind: JsNameKind): boolean {
+	if (kind === 'server') {
+		if (name.length < 1 || name.length > 48) return false
+		if (!ASCII_LOWER.includes(name[0]!)) return false
+		return [...name].every(
+			(ch) => isAsciiLetter(ch) || ASCII_DIGITS.includes(ch) || ch === '_',
+		)
 	}
-	return out.join('')
+	const head = name[0]
+	if (!head || !(isAsciiLetter(head) || head === '_' || head === '$'))
+		return false
+	return [...name].every(
+		(ch) =>
+			isAsciiLetter(ch) ||
+			ASCII_DIGITS.includes(ch) ||
+			ch === '_' ||
+			ch === '$',
+	)
 }
 
 /**
- * Independent reference model for `assignCommandNames`.
- * Uses `Map.has` (not truthiness) to detect collisions between distinct tool
- * names that normalize to the same CLI command, while allowing exact duplicate
- * tool names.
+ * Independent reference model for `assignJsNames`: distinct names in
+ * code-unit order; names that already are their own free JS name claim
+ * themselves first; every other name takes its base or the first free
+ * `_2`, `_3`, … (server keys cut so base + suffix fits 48 units).
  */
-function expectedAssignCommandNames(
-	toolNames: readonly string[],
-): AssignOutcome {
-	const ownerByCommand = new Map<string, string>()
-	const assigned = new Map<string, string>()
-	for (const name of toolNames) {
-		const cmd = expectedCommandName(name)
-		if (ownerByCommand.has(cmd)) {
-			const owner = ownerByCommand.get(cmd)
-			if (owner !== name) return { ok: false }
-		} else {
-			ownerByCommand.set(cmd, name)
+function expectedAssign(
+	names: readonly string[],
+	kind: JsNameKind,
+	reserved: readonly string[],
+): [string, string][] {
+	const unique = [...new Set(names)].sort((a, b) =>
+		a < b ? -1 : a > b ? 1 : 0,
+	)
+	const taken = new Set<string>()
+	const isFree = (candidate: string) =>
+		!taken.has(candidate) &&
+		!reserved.includes(candidate) &&
+		!PROTOTYPE_KEYS.has(candidate)
+	const out = new Map<string, string>()
+	for (const name of unique)
+		if (expectedJsName(name, kind) === name && isFree(name)) {
+			taken.add(name)
+			out.set(name, name)
 		}
-		assigned.set(name, cmd)
+	for (const name of unique) {
+		if (out.has(name)) continue
+		const base = expectedJsName(name, kind)
+		let n = 1
+		let candidate = base
+		while (!isFree(candidate)) {
+			n += 1
+			const suffix = `_${n}`
+			candidate =
+				(kind === 'server' ? base.slice(0, 48 - suffix.length) : base) + suffix
+		}
+		taken.add(candidate)
+		out.set(name, candidate)
 	}
-	return { ok: true, entries: [...assigned.entries()] }
+	return unique.map((name) => [name, out.get(name)!])
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +278,7 @@ oracleProperty<string, NameOutcome>({
 	owns: ['src/names.ts#assertServerName'],
 	law: {
 		statement:
-			'assertServerName accepts iff trimmed input starts with an ASCII letter, contains only [A-Za-z0-9_-], and has no trailing or doubled "-" (a valid argc command key), returning the trimmed string and throwing otherwise.',
+			'assertServerName accepts iff trimmed input starts with an ASCII letter, contains only [A-Za-z0-9_-], and has no trailing or doubled "-" returning the trimmed string; otherwise it throws an INVALID_SERVER_NAME input error with an `mcpx …` hint.',
 		authority: 'GLOSSARY.md (Declared Registry) & src/names.ts public contract',
 		limits:
 			'Covers ASCII identifiers and boundary punctuation/whitespace up to length 16.',
@@ -276,8 +322,8 @@ oracleProperty<string, NameOutcome>({
 				ok: true,
 				value: assertServerName(name),
 			} satisfies NameOutcome)
-		} catch {
-			observe('outcome', { ok: false } satisfies NameOutcome)
+		} catch (error) {
+			observe('outcome', rejection(error))
 		}
 	},
 	check: (_name, observations: readonly Observation[], expected) => {
@@ -392,7 +438,7 @@ oracleProperty<string, NameOutcome>({
 	owns: ['src/names.ts#assertAccountName'],
 	law: {
 		statement:
-			'assertAccountName trims and lowercases input, accepts iff length is 1..64, first char is [a-z0-9], remaining chars are [a-z0-9._@-], and the result does not shadow any Object.prototype key.',
+			'assertAccountName trims and lowercases input, accepts iff length is 1..64, first char is [a-z0-9], remaining chars are [a-z0-9._@-], and the result does not shadow any Object.prototype key; rejections are INVALID_ACCOUNT_NAME input errors with an `mcpx …` hint.',
 		authority:
 			'docs/adr/0012-a-server-holds-named-accounts.md & src/names.ts public contract',
 		limits:
@@ -438,8 +484,8 @@ oracleProperty<string, NameOutcome>({
 				ok: true,
 				value: assertAccountName(name),
 			} satisfies NameOutcome)
-		} catch {
-			observe('outcome', { ok: false } satisfies NameOutcome)
+		} catch (error) {
+			observe('outcome', rejection(error))
 		}
 	},
 	check: (_name, observations: readonly Observation[], expected) => {
@@ -471,260 +517,287 @@ oracleProperty<string, NameOutcome>({
 })
 
 // ---------------------------------------------------------------------------
-// Property 3: Command name normalization, idempotency, and collision detection
+// Property 3: REPL JS names — normalization, uniqueness and order independence
 // ---------------------------------------------------------------------------
 
-const toolNameArb = fc.oneof(
+type JsCase = { kind: JsNameKind; names: string[] }
+type JsObserved = {
+	normalized: string[]
+	assigned: [string, string][]
+	valid: boolean
+	injective: boolean
+	orderIndependent: boolean
+}
+
+const RESERVED_SERVER_KEYS = ['fs']
+
+const jsNameArb = fc.oneof(
 	{
 		weight: 3,
 		arbitrary: fc.string({
-			unit: fc.constantFrom('a', 'A', '0', '_', '-', ' ', '.', '/', ':', '!'),
+			unit: fc.constantFrom('a', 'A', '0', '_', '-', '.', '$', ' ', '/', 'é'),
 			minLength: 0,
-			maxLength: 14,
+			maxLength: 12,
 		}),
 	},
 	{
 		weight: 2,
 		arbitrary: fc.constantFrom(
 			'',
-			'   ',
-			'---',
-			'tool',
-			'Tool',
-			'get_user',
+			'-',
 			'get-user',
+			'get_user',
 			'get.user',
-			'get/user',
-			'a--b',
-			'-lead-trail-',
-			'  --Get::User--  ',
-			'list_items',
-			'2fa_verify',
-			'1password_get',
-			'9',
-			't_9',
+			'get_user_2',
+			'2fa',
+			't_2fa',
+			'fs',
+			'fs_2',
+			'constructor',
+			'__proto__',
+			'Sentry',
+			'sentry',
+			`${'a'.repeat(47)}-x`,
+			`${'a'.repeat(47)}_y`,
+			'a'.repeat(49),
 		),
 	},
 )
 
-const toolListArb = fc.array(toolNameArb, { minLength: 0, maxLength: 6 })
+const jsCaseArb: fc.Arbitrary<JsCase> = fc.record({
+	kind: fc.constantFrom<JsNameKind>('tool', 'server'),
+	names: fc.array(jsNameArb, { minLength: 0, maxLength: 6 }),
+})
 
-const toolListConstructed: ConstructedHistory<string[]>[] = [
-	{ name: 'empty-list', enters: ['empty-list'], build: () => [] },
+const jsConstructed: ConstructedHistory<JsCase>[] = [
 	{
-		name: 'fallback-empty-string-collides-with-tool',
-		enters: ['fallback-tool', 'collision-with-empty'],
-		build: () => ['', 'tool'],
+		name: 'tool-collision-literal-wins',
+		enters: ['collision', 'literal-kept'],
+		build: () => ({
+			kind: 'tool',
+			names: ['get-user', 'get_user', 'get.user'],
+		}),
 	},
 	{
-		name: 'distinct-punctuation-collision',
-		enters: ['collision'],
-		build: () => ['get.user', 'get/user'],
+		name: 'suffix-taken-by-literal',
+		enters: ['collision', 'literal-kept'],
+		build: () => ({
+			kind: 'tool',
+			names: ['get-user', 'get_user', 'get_user_2'],
+		}),
 	},
 	{
-		name: 'exact-duplicate-idempotent',
-		enters: ['exact-duplicate', 'accepted'],
-		build: () => ['get_user', 'get_user'],
+		name: 'digit-and-empty',
+		enters: ['prefixed'],
+		build: () => ({ kind: 'tool', names: ['2fa', '', 't_2fa'] }),
 	},
 	{
-		name: 'leading-digit-prefixed',
-		enters: ['digit-prefixed', 'accepted'],
-		build: () => ['2fa_verify', '1password_get'],
+		name: 'reserved-and-prototype-servers',
+		enters: ['reserved', 'collision'],
+		build: () => ({ kind: 'server', names: ['fs', 'constructor', 'fs_2'] }),
 	},
 	{
-		name: 'prefixed-collides-with-literal',
-		enters: ['digit-prefixed', 'collision'],
-		build: () => ['9', 't_9'],
+		name: 'long-server-keys',
+		enters: ['truncated', 'collision'],
+		build: () => ({
+			kind: 'server',
+			names: [`${'a'.repeat(47)}-x`, `${'a'.repeat(47)}_y`, 'a'.repeat(49)],
+		}),
 	},
 	{
-		name: 'hyphen-collapse-and-trim',
-		enters: ['accepted', 'hyphen-normalized'],
-		build: () => ['  --Get::User--  ', 'list_items'],
+		name: 'case-folded-server',
+		enters: ['collision', 'literal-kept'],
+		build: () => ({ kind: 'server', names: ['Sentry', 'sentry'] }),
 	},
 ]
 
-oracleProperty<
-	string[],
-	{
-		normalized: string[]
-		idempotent: boolean[]
-		argcKeys: boolean[]
-		assignment: AssignOutcome
-	}
->({
-	id: 'names.command-normalization-and-assignment',
-	owns: ['src/names.ts#toCommandName', 'src/names.ts#assignCommandNames'],
+oracleProperty<JsCase, JsObserved>({
+	id: 'names.js-name-assignment',
+	owns: [
+		'src/names.ts#toJsName',
+		'src/names.ts#isJsName',
+		'src/names.ts#assignJsNames',
+	],
 	law: {
 		statement:
-			'toCommandName normalizes each tool name to its canonical non-empty lowercase slug (fallback "tool", "t_" before a leading digit), is idempotent and always yields a valid argc command key; assignCommandNames maps every tool name to toCommandName(toolName), permits exact duplicates, and throws whenever two distinct tool names map to the same command (including "" vs "tool").',
-		authority: 'src/names.ts public contract & CLI router uniqueness invariant',
+			'toJsName maps each code unit outside the kind alphabet to "_" (tool: t_ before an empty or digit-leading result; server: lower-cased leading letter or s_, at most 48 units); assignJsNames gives every distinct name exactly one valid JS name of its kind, never a reserved or Object.prototype key, keeps names that already are free JS names, resolves the rest in code-unit order with the first free _2, _3, … suffix, is injective and independent of input order.',
+		authority:
+			'src/names.ts public contract; argc-repl dynamic module grammar (module key /^[a-z][A-Za-z0-9_]{0,47}$/, export path identifiers); `mcpx.fs` is a static module',
 		limits:
-			'Covers tool name arrays up to length 6 over ASCII/punctuation/whitespace.',
+			'Up to 6 names of up to 12 units over ASCII, punctuation and one non-ASCII letter, plus 49-unit server names; reserved set fixed to ["fs"] for servers.',
 	},
 	histories: {
-		arbitrary: toolListArb,
-		runs: 250,
+		arbitrary: jsCaseArb,
+		runs: 300,
 		fixedSeeds: [42, 1337],
-		states: [
-			'empty-list',
-			'fallback-tool',
-			'collision-with-empty',
-			'collision',
-			'exact-duplicate',
-			'accepted',
-			'hyphen-normalized',
-			'digit-prefixed',
-		],
-		constructed: toolListConstructed,
+		states: ['collision', 'literal-kept', 'prefixed', 'reserved', 'truncated'],
+		constructed: jsConstructed,
 	},
-	model: (toolNames) => ({
-		normalized: toolNames.map((t) => expectedCommandName(t)),
-		idempotent: toolNames.map(() => true),
-		argcKeys: toolNames.map(() => true),
-		assignment: expectedAssignCommandNames(toolNames),
+	model: ({ kind, names }) => ({
+		normalized: names.map((name) => expectedJsName(name, kind)),
+		assigned: expectedAssign(
+			names,
+			kind,
+			kind === 'server' ? RESERVED_SERVER_KEYS : [],
+		),
+		valid: true,
+		injective: true,
+		orderIndependent: true,
 	}),
-	reached: (toolNames) => {
+	reached: ({ kind, names }) => {
 		const states: string[] = []
-		if (toolNames.length === 0) states.push('empty-list')
-		const cmds = toolNames.map((t) => expectedCommandName(t))
+		const reserved = kind === 'server' ? RESERVED_SERVER_KEYS : []
+		const assigned = expectedAssign(names, kind, reserved)
+		if (assigned.some(([name, js]) => js !== expectedJsName(name, kind)))
+			states.push('collision')
+		if (assigned.some(([name, js]) => name === js)) states.push('literal-kept')
 		if (
-			toolNames.some(
-				(t, i) => cmds[i] === 'tool' && t.trim().toLowerCase() !== 'tool',
+			kind === 'tool' &&
+			names.some(
+				(name) =>
+					expectedJsName(name, kind).startsWith('t_') && !name.startsWith('t_'),
 			)
-		) {
-			states.push('fallback-tool')
-		}
+		)
+			states.push('prefixed')
 		if (
-			toolNames.some((t) => t === '') &&
-			toolNames.some((t) => t !== '' && expectedCommandName(t) === 'tool')
-		) {
-			states.push('collision-with-empty')
-		}
-		if (new Set(toolNames).size < toolNames.length)
-			states.push('exact-duplicate')
-		if (toolNames.some((t) => ASCII_DIGITS.includes(commandSlug(t)[0] ?? '')))
-			states.push('digit-prefixed')
-		if (
-			toolNames.some(
-				(t) =>
-					t.includes('--') ||
-					t.startsWith('-') ||
-					t.endsWith('-') ||
-					t.includes('::'),
-			)
-		) {
-			states.push('hyphen-normalized')
-		}
-		const res = expectedAssignCommandNames(toolNames)
-		if (res.ok) states.push('accepted')
-		else states.push('collision')
+			names.some((name) => reserved.includes(name) || PROTOTYPE_KEYS.has(name))
+		)
+			states.push('reserved')
+		if (kind === 'server' && names.some((name) => name.length > 48))
+			states.push('truncated')
 		return states
 	},
-	driver: (toolNames, observe) => {
-		const normalized = toolNames.map((t) => toCommandName(t))
-		const idempotent = normalized.map((c) =>
-			typeof c === 'string' ? toCommandName(c) === c : false,
-		)
-		observe('normalized', normalized)
-		observe('idempotent', idempotent)
-		observe(
-			'argcKeys',
-			normalized.map((c) => typeof c === 'string' && isArgcCommandKey(c)),
-		)
-		try {
-			const map = assignCommandNames(toolNames)
-			observe('assignment', {
-				ok: true,
-				entries: [...map.entries()],
-			} satisfies AssignOutcome)
-		} catch {
-			observe('assignment', { ok: false } satisfies AssignOutcome)
+	driver: ({ kind, names }, observe) => {
+		const reserved = kind === 'server' ? RESERVED_SERVER_KEYS : []
+		// A throw is an observation: every law below then judges it.
+		const attempt = <T>(work: () => T): T | { threw: string } => {
+			try {
+				return work()
+			} catch (error) {
+				return { threw: String(error) }
+			}
 		}
-	},
-	check: (_toolNames, observations: readonly Observation[], expected) => {
-		const norm = observations.find((o) => o.checkpoint === 'normalized')?.value
-		const normDiff = differs(
+		observe(
 			'normalized',
-			'command normalization',
-			norm,
-			expected.normalized,
-			'toCommandName output diverged from canonical slug contract',
+			names.map((name) => attempt(() => toJsName(name, kind))),
 		)
-		if (normDiff) return normDiff
-
-		const idem = observations.find((o) => o.checkpoint === 'idempotent')?.value
-		const idemDiff = differs(
-			'idempotent',
-			'command normalization',
-			idem,
-			expected.idempotent,
-			'toCommandName is not idempotent',
+		const forward = attempt(() => assignJsNames(names, { kind, reserved }))
+		const backward = attempt(() =>
+			assignJsNames([...names].reverse(), { kind, reserved }),
 		)
-		if (idemDiff) return idemDiff
-
-		const keys = observations.find((o) => o.checkpoint === 'argcKeys')?.value
-		const keysDiff = differs(
-			'argcKeys',
-			'command key validity',
-			keys,
-			expected.argcKeys,
-			'toCommandName produced a key argc rejects',
+		if (!(forward instanceof Map) || !(backward instanceof Map)) {
+			for (const checkpoint of [
+				'assigned',
+				'valid',
+				'injective',
+				'orderIndependent',
+			])
+				observe(checkpoint, { forward, backward })
+			return
+		}
+		const entries = [...forward.entries()].sort(([a], [b]) =>
+			a < b ? -1 : a > b ? 1 : 0,
 		)
-		if (keysDiff) return keysDiff
-
-		const actualAssign = observations.find(
-			(o) => o.checkpoint === 'assignment',
-		)?.value
+		observe('assigned', entries)
+		const values = entries.map(([, js]) => js)
+		observe(
+			'valid',
+			values.every(
+				(js) =>
+					typeof js === 'string' &&
+					isJsName(js, kind) &&
+					expectedValidJs(js, kind) &&
+					!reserved.includes(js) &&
+					!PROTOTYPE_KEYS.has(js),
+			) && names.every((name) => forward.has(name)),
+		)
+		observe('injective', new Set(values).size === values.length)
+		observe(
+			'orderIndependent',
+			entries.every(([name, js]) => backward.get(name) === js) &&
+				backward.size === forward.size,
+		)
+	},
+	check: (_case, observations: readonly Observation[], expected) => {
+		const get = (checkpoint: string) =>
+			observations.find((o) => o.checkpoint === checkpoint)?.value
 		return (
 			differs(
-				'assignment',
-				'command assignment',
-				actualAssign,
-				expected.assignment,
-				'assignCommandNames collision detection or mapping diverged from contract',
-			) ?? pass
+				'normalized',
+				'js normalization',
+				get('normalized'),
+				expected.normalized,
+				'toJsName diverged from the per-unit mapping',
+			) ??
+			differs(
+				'valid',
+				'js validity',
+				get('valid'),
+				expected.valid,
+				'an assigned name is not a valid, free JS name of its kind',
+			) ??
+			differs(
+				'injective',
+				'js uniqueness',
+				get('injective'),
+				expected.injective,
+				'two names share one JS name',
+			) ??
+			differs(
+				'orderIndependent',
+				'js determinism',
+				get('orderIndependent'),
+				expected.orderIndependent,
+				'the assignment depends on input order',
+			) ??
+			differs(
+				'assigned',
+				'js assignment',
+				get('assigned'),
+				expected.assigned,
+				'assignJsNames diverged from literal-first, ordered suffix assignment',
+			) ??
+			pass
 		)
 	},
 	calibrations: [
 		{
-			name: 'misses-empty-string-collision-with-tool',
-			law: 'command assignment',
-			difference: 'collision detection or mapping diverged',
-			history: { constructed: 'fallback-empty-string-collides-with-tool' },
+			name: 'suffix-steals-literal',
+			law: 'js assignment',
+			difference: 'literal-first',
+			history: { constructed: 'tool-collision-literal-wins' },
 			corrupt: (trace) =>
 				trace.map((o) =>
-					o.checkpoint === 'assignment'
+					o.checkpoint === 'assigned'
 						? {
 								...o,
-								value: {
-									ok: true,
-									entries: [
-										['', 'tool'],
-										['tool', 'tool'],
-									],
-								},
+								value: [
+									['get-user', 'get_user'],
+									['get.user', 'get_user_3'],
+									['get_user', 'get_user_2'],
+								],
 							}
 						: o,
 				),
 		},
 		{
-			name: 'emits-invalid-argc-key',
-			law: 'command key validity',
-			difference: 'argc rejects',
-			history: { constructed: 'leading-digit-prefixed' },
+			name: 'reserved-key-assigned',
+			law: 'js validity',
+			difference: 'not a valid, free JS name',
+			history: { constructed: 'reserved-and-prototype-servers' },
 			corrupt: (trace) =>
 				trace.map((o) =>
-					o.checkpoint === 'argcKeys' ? { ...o, value: [false, false] } : o,
+					o.checkpoint === 'valid' ? { ...o, value: false } : o,
 				),
 		},
 		{
-			name: 'breaks-idempotency-of-normalization',
-			law: 'command normalization',
-			difference: 'not idempotent',
-			history: { constructed: 'hyphen-collapse-and-trim' },
+			name: 'duplicate-js-name',
+			law: 'js uniqueness',
+			difference: 'share one JS name',
+			history: { constructed: 'long-server-keys' },
 			corrupt: (trace) =>
 				trace.map((o) =>
-					o.checkpoint === 'idempotent' ? { ...o, value: [false, true] } : o,
+					o.checkpoint === 'injective' ? { ...o, value: false } : o,
 				),
 		},
 	],

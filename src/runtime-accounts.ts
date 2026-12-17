@@ -22,15 +22,15 @@ import { RuntimeOperationError } from './runtime-call'
 
 type AccountStatus = 'ready' | 'reauth-required' | 'cooling' | string
 
-/** One server's Accounts as `@account.list` shows them. */
-export type AccountListing = {
+/** One server's Accounts as `account.list` shows them. */
+type AccountListing = {
 	auth: 'oauth' | 'bearer'
 	selection: string
 	accounts: Record<string, AccountStatus>
 }
 
 /**
- * The Runtime's `@account.*` operations (ADR 0012). Accounts and Selection
+ * The Runtime's `account.*` operations (ADR 0012). Accounts and Selection
  * are declared; health comes from the session pool's Active State.
  */
 export class RuntimeAccounts {
@@ -108,8 +108,8 @@ export class RuntimeAccounts {
 			throw new RuntimeOperationError(
 				'operation-failed',
 				server.auth.kind === 'bearer'
-					? `${serverName} already has account ${account}; remove it with mcpx @account.remove first to replace its value.`
-					: `${serverName} already has account ${account}; sign it in again with mcpx @account.login "{ server: '${serverName}', account: '${account}' }".`,
+					? `${serverName} already has account ${account}; remove it with mcpx account.remove first to replace its value.`
+					: `${serverName} already has account ${account}; sign it in again with mcpx account.login "{ server: '${serverName}', account: '${account}' }".`,
 			)
 		if (server.auth.kind === 'bearer') {
 			if (!intent.bearer)
@@ -158,7 +158,7 @@ export class RuntimeAccounts {
 		if (server.transport === 'stdio' || server.auth.kind === 'bearer')
 			throw new RuntimeOperationError(
 				'operation-failed',
-				`${serverName} does not sign in through OAuth; add or replace a bearer Account with mcpx @account.add.`,
+				`${serverName} does not sign in through OAuth; add or replace a bearer Account with mcpx account.add.`,
 			)
 		const accounts = accountsOf(server)
 		let account: string
@@ -168,14 +168,14 @@ export class RuntimeAccounts {
 			if (accounts.length > 0 && !accounts.includes(account))
 				throw new RuntimeOperationError(
 					'operation-failed',
-					`${serverName} has no account ${account} (accounts: ${accounts.join(', ')}). Add it with mcpx @account.add "{ server: '${serverName}', account: '${account}' }".`,
+					`${serverName} has no account ${account} (accounts: ${accounts.join(', ')}). Add it with mcpx account.add "{ server: '${serverName}', account: '${account}' }".`,
 				)
 		} else {
 			const selection = selectionOf(server)
 			if (accounts.length > 1 && selection?.strategy !== 'pinned')
 				throw new RuntimeOperationError(
 					'operation-failed',
-					`${serverName} rotates over ${accounts.length} accounts; name one: mcpx @account.login "{ server: '${serverName}', account: '<${accounts.join('|')}>' }".`,
+					`${serverName} rotates over ${accounts.length} accounts; name one: mcpx account.login "{ server: '${serverName}', account: '<${accounts.join('|')}>' }".`,
 				)
 			account = primaryAccount(server)
 		}
@@ -236,7 +236,7 @@ export class RuntimeAccounts {
 
 	/**
 	 * Forgets one Account and its credential. The last Account goes with the
-	 * server (`@server.remove`); the pinned one only after another is pinned.
+	 * server (`server.remove`); the pinned one only after another is pinned.
 	 */
 	async remove(
 		intent: Extract<RuntimeIntent, { op: 'removeAccount' }>,
@@ -254,13 +254,13 @@ export class RuntimeAccounts {
 			if (accounts.length === 1)
 				throw new RuntimeOperationError(
 					'operation-failed',
-					`${account} is the last account of ${serverName}; remove the server with mcpx @server.remove "{ server: '${serverName}' }".`,
+					`${account} is the last account of ${serverName}; remove the server with mcpx server.remove "{ server: '${serverName}' }".`,
 				)
 			const selection = server.auth.selection
 			if (selection.strategy === 'pinned' && selection.account === account)
 				throw new RuntimeOperationError(
 					'operation-failed',
-					`${account} is the pinned account of ${serverName}; pin another first with mcpx @account.select "{ server: '${serverName}', account: '<account>' }".`,
+					`${account} is the pinned account of ${serverName}; pin another first with mcpx account.select "{ server: '${serverName}', account: '<account>' }".`,
 				)
 			server.auth.accounts = accounts.filter((name) => name !== account)
 			if (server.auth.kind === 'bearer') {

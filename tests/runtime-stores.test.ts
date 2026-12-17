@@ -39,7 +39,13 @@ describe('Runtime state stores', () => {
 							checkedAt: '2026-08-02T00:00:00.000Z',
 							status: 'ok',
 						},
-						tools: [{ name: 'search.items', description: 'Search items' }],
+						tools: [
+							{
+								name: 'search.items',
+								commandName: 'search-items',
+								description: 'Search items',
+							},
+						],
 					},
 					stdio: {
 						transport: 'stdio',
@@ -152,7 +158,6 @@ describe('Runtime state stores', () => {
 					tools: [
 						{
 							name: 'search.items',
-							commandName: 'search-items',
 							description: 'Search items',
 						},
 					],
@@ -161,8 +166,9 @@ describe('Runtime state stores', () => {
 		})
 
 		const snapshot = await stores.readSnapshot()
-		expect(snapshot.servers.fixture?.tools?.[0]?.commandName).toBe(
-			'search-items',
+		// The pre-1.0 CLI routing key is not carried forward.
+		expect(snapshot.servers.fixture?.tools?.[0]).not.toHaveProperty(
+			'commandName',
 		)
 		expect(JSON.stringify(snapshot)).not.toContain('secret')
 	})
@@ -315,7 +321,7 @@ describe('Runtime state stores', () => {
 			auth: { kind: 'none' },
 			description: 'Search and triage Sentry issues.',
 			discoveredAt: '2026-08-01T00:00:00.000Z',
-			tools: [{ name: 'search', commandName: 'search' }],
+			tools: [{ name: 'search' }],
 		})
 
 		const reopened = await openRuntimeStores(root)

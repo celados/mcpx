@@ -25,7 +25,6 @@ export type BearerCredential =
 
 export type ToolDefinition = {
 	name: string
-	commandName: string
 	title?: string
 	description?: string
 	inputSchema?: JsonSchema
@@ -64,7 +63,7 @@ export type ServerRefreshStatus = {
 	message?: string
 }
 
-export type JsonSchema = Record<string, unknown>
+type JsonSchema = Record<string, unknown>
 
 export type DiscoveryResult = {
 	server: ServerConfig

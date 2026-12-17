@@ -18,10 +18,10 @@ unexpected behavior. Use it before filing an issue.
 ## Inspect daemon state
 
 ```bash
-mcpx @daemon.status "{ _output: 'raw' }"
+mcpx daemon.status
 ```
 
-Returns JSON with:
+Returns:
 
 - `pid` — daemon process id
 - `protocolVersion` — IPC protocol version
@@ -42,7 +42,7 @@ Returns JSON with:
 ## Reset the daemon
 
 ```bash
-mcpx @daemon.stop
+mcpx daemon.stop
 ```
 
 Closes all daemon-managed MCP sessions and exits the daemon. The next `mcpx`
@@ -68,8 +68,8 @@ when a tool call fails with no useful CLI output.
   thrashing or session-id rejection loop).
 - Two registry entries with identical launch parameters appear as separate
   sessions in status (key derivation may not match expectation).
-- Tool schema in the project does not match the live MCP server's tools even
-  after calling the tool (calls re-sync a stale schema).
+- `tool.peek` does not match the live server's tools even after
+  `mcpx server.refresh "{ server: '<server>' }"`.
 
 In all other cases prefer filing an issue with the command, input, and any
 relevant log excerpt at https://github.com/celados/mcpx/issues.
@@ -77,7 +77,7 @@ relevant log excerpt at https://github.com/celados/mcpx/issues.
 ## What this reference deliberately does not cover
 
 - How to install or upgrade `mcpxd`. It ships inside `mcpx` and is started on
-  demand. Users do not run it directly.
+  demand from the same executable. Users do not run it directly.
 - IPC protocol details, session key derivation logic, eviction semantics.
   The contract is the design BDD `docs/mcpxd-v2-bdd.md` in the source
   repository: https://github.com/celados/mcpx/blob/main/docs/mcpxd-v2-bdd.md.

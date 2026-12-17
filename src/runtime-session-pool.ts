@@ -75,7 +75,7 @@ type ManagedRuntimeSession = {
 	closing: boolean
 }
 
-export type RuntimeCallInput = {
+type RuntimeCallInput = {
 	serverName: string
 	toolName: string
 	input: Record<string, unknown>
@@ -84,7 +84,7 @@ export type RuntimeCallInput = {
 	account?: string
 }
 
-export type RuntimeSessionStatus = {
+type RuntimeSessionStatus = {
 	serverKey: string
 	labels: string[]
 	account?: string
@@ -108,7 +108,7 @@ export type SchemaSignal = {
 	reason: 'connected' | 'rejected' | 'selected'
 }
 
-export type ListToolsOptions = {
+type ListToolsOptions = {
 	/**
 	 * `false` for background work: authorization may only refresh silently; a
 	 * listing that needs the browser fails with `reauth-required`.
@@ -119,7 +119,7 @@ export type ListToolsOptions = {
 }
 
 /** What Active State knows about an Account's recent failures. */
-export type AccountHealth = 'reauth-required' | 'cooling'
+type AccountHealth = 'reauth-required' | 'cooling'
 
 /**
  * Why a rotated attempt moves on to the next Account. Each is evidence the
@@ -282,7 +282,7 @@ export class RuntimeSessionPool {
 		}
 		throw new RuntimeOperationError(
 			'reauth-required',
-			`No account of ${serverName} could take the call. ${failures.join('; ')}. Sign one in again with mcpx @account.login "{ server: '${serverName}', account: '<account>' }", or check mcpx @account.list "{ server: '${serverName}' }".`,
+			`No account of ${serverName} could take the call. ${failures.join('; ')}. Sign one in again with mcpx account.login "{ server: '${serverName}', account: '<account>' }", or check mcpx account.list "{ server: '${serverName}' }".`,
 		)
 	}
 

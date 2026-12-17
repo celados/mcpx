@@ -5,7 +5,6 @@ import {
 import { MCPX_VERSION } from './version'
 
 export { DAEMON_PROTOCOL_VERSION }
-export type { NotificationMode }
 
 export const NOTIFICATION_MODE_ENV = 'MCPX_NOTIFICATION_MODE'
 

@@ -10,9 +10,10 @@ const fixturePath = path.join(
 	'fixtures',
 	'notification-mcp-server.mjs',
 )
-const rawContext = ['--_output', 'raw']
 
 let home: string
+
+type Reply = { output?: unknown; $mcpx?: { notices?: string[] } }
 
 describe('notification fixture dogfood', () => {
 	beforeEach(async () => {
@@ -20,172 +21,95 @@ describe('notification fixture dogfood', () => {
 	})
 
 	afterEach(async () => {
-		await runMcpx(['@daemon.stop']).catch(() => {})
+		await runMcpx(['daemon.stop']).catch(() => {})
 		await fs.rm(home, { recursive: true, force: true })
 	})
 
-	// Spawns ~15 CLI processes in sequence: the 5 s default is too tight on a loaded host.
-	it('covers notification rendering, schema write-back, and daemon status through the CLI', async () => {
-		const added = await runMcpx([
-			'@server.add',
-			'--server',
-			'notification-fixture',
-			'--transport',
-			'stdio',
-			'--command',
-			process.execPath,
-			'--args',
-			fixturePath,
-			...rawContext,
-		])
-		expect(JSON.parse(added.stdout)).toMatchObject({
+	// Spawns ~12 CLI processes in sequence: the 5 s default is too tight on a loaded host.
+	it('discloses notifications as notices, writes schemas back and reports daemon status', async () => {
+		const added = parseYaml(
+			(
+				await runMcpx([
+					'server.add',
+					'--server',
+					'notification-fixture',
+					'--transport',
+					'stdio',
+					'--command',
+					process.execPath,
+					'--args',
+					fixturePath,
+				])
+			).stdout,
+		)
+		expect(added).toMatchObject({
 			server: 'notification-fixture',
 			transport: 'stdio',
 			status: 'ready',
 			tools: 5,
 		})
 
-		const progress = parseMcpxOutput(
-			(await runMcpx(['notification-fixture.progress-stream', '--count', '4']))
-				.stdout,
+		// The value stays the tool's; progress is a notice, collapsed to its last step.
+		const progress = await repl(
+			'await mcpx.notification_fixture.progress_stream({ count: 4 })',
 		)
-		expect(progress.text).toBe('progress-stream-ok')
-		expect(progress.structured).toEqual({
-			tool: 'progress-stream',
-			count: 4,
-		})
-		expect(progress.notification).toEqual([
-			{
-				method: 'notifications/progress',
-				params: expect.objectContaining({
-					progress: 1,
-					total: 4,
-					message: 'step 1',
-				}),
-			},
-			{
-				method: 'notifications/progress',
-				params: expect.objectContaining({
-					progress: 4,
-					total: 4,
-					message: 'step 4',
-				}),
-				aggregatedCount: 2,
-			},
+		expect(progress.output).toEqual({ tool: 'progress-stream', count: 4 })
+		expect(progress.$mcpx?.notices).toEqual([
+			'notification-fixture.progress-stream: progress 4/4 step 4 (4 updates)',
 		])
 
-		const progressRaw = parseMcpxOutput(
-			(
-				await runMcpx([
-					'notification-fixture.progress-stream',
-					'--count',
-					'4',
-					...rawContext,
-				])
-			).stdout,
+		// Raw is the MCP result untouched; notifications still go to notices.
+		const raw = await repl(
+			'await mcpx.notification_fixture.progress_stream({ count: 2 }, { raw: true })',
 		)
-		expect(progressRaw.text).toBe('progress-stream-ok')
-		expect(progressRaw.structured).toEqual({
-			tool: 'progress-stream',
-			count: 4,
+		expect(raw.output).toEqual({
+			content: [{ type: 'text', text: 'progress-stream-ok' }],
+			structuredContent: { tool: 'progress-stream', count: 2 },
 		})
-		expect(progressRaw.notification).toEqual([
-			{
-				method: 'notifications/progress',
-				params: expect.objectContaining({
-					progress: 1,
-					total: 4,
-					message: 'step 1',
-				}),
-			},
-			{
-				method: 'notifications/progress',
-				params: expect.objectContaining({
-					progress: 4,
-					total: 4,
-					message: 'step 4',
-				}),
-				aggregatedCount: 2,
-			},
+		expect(raw.$mcpx?.notices).toHaveLength(1)
+
+		const discarded = await repl(
+			'await mcpx.notification_fixture.progress_stream({ count: 4 })',
+			{ MCPX_NOTIFICATION_MODE: 'discard' },
+		)
+		expect(discarded.output).toEqual({ tool: 'progress-stream', count: 4 })
+		expect(discarded.$mcpx?.notices).toBeUndefined()
+
+		const toolsChanged = await repl(
+			'await mcpx.notification_fixture.notify_tools_changed()',
+		)
+		expect(toolsChanged.$mcpx?.notices).toContain(
+			`notification-fixture changed its tools; the cache is refreshed: mcpx tool.list "{ server: 'notification-fixture' }"`,
+		)
+
+		const verbatim = await repl(
+			'await mcpx.notification_fixture.verbatim_notify()',
+		)
+		expect(verbatim.$mcpx?.notices).toEqual([
+			'notification-fixture.verbatim-notify: notifications/custom/event {"source":"notification-fixture","ok":true}',
 		])
 
-		const discardedRaw = parseMcpxOutput(
-			(
-				await runMcpx(
-					[
-						'notification-fixture.progress-stream',
-						'--count',
-						'4',
-						...rawContext,
-					],
-					{ MCPX_NOTIFICATION_MODE: 'discard' },
-				)
-			).stdout,
+		const flood = await repl('await mcpx.notification_fixture.flood_notify()')
+		expect(flood.output).toEqual({ tool: 'flood-notify' })
+		const oversize = flood.$mcpx?.notices?.[0] ?? ''
+		expect(oversize).toMatch(
+			/^notification-fixture\.flood-notify: notifications too large, saved to .+mcpx-notifications-.+\.json$/,
 		)
-		expect(discardedRaw).toEqual({
-			text: 'progress-stream-ok',
-			structured: { tool: 'progress-stream', count: 4 },
-			notification: undefined,
-		})
-
-		const toolsChanged = parseMcpxOutput(
-			(
-				await runMcpx([
-					'notification-fixture.notify-tools-changed',
-					...rawContext,
-				])
-			).stdout,
-		)
-		expect(toolsChanged.notification).toContainEqual({
-			method: 'notifications/tools/list_changed',
-		})
-
-		const verbatim = parseMcpxOutput(
-			(await runMcpx(['notification-fixture.verbatim-notify', ...rawContext]))
-				.stdout,
-		)
-		expect(verbatim.notification).toEqual([
-			{
-				method: 'notifications/custom/event',
-				params: { source: 'notification-fixture', ok: true },
-			},
-		])
-
-		const flood = parseMcpxOutput(
-			(await runMcpx(['notification-fixture.flood-notify'])).stdout,
-		)
-		expect(flood.text).toBe('flood-notify-ok')
-		expect(flood.structured).toEqual({ tool: 'flood-notify' })
-		const oversizeMessage = String(flood.notification)
-		expect(oversizeMessage).toMatch(
-			/^notifications oversize, saved to .+mcpx-notifications-.+\.json$/,
-		)
-		const savedTo = oversizeMessage.replace(
-			'notifications oversize, saved to ',
-			'',
-		)
-		const savedNotifications = JSON.parse(await fs.readFile(savedTo, 'utf8'))
-		expect(savedNotifications).toHaveLength(120)
-		expect(savedNotifications[0]).toMatchObject({
+		const savedTo = oversize.replace(/^.*saved to /, '')
+		const saved = JSON.parse(await fs.readFile(savedTo, 'utf8'))
+		expect(saved).toHaveLength(120)
+		expect(saved[0]).toMatchObject({
 			method: 'notifications/custom/flood',
 			params: { index: 0 },
 		})
 
-		const beforeIdle = await readRegisteredServerDiscoveredAt()
-		await runMcpx(['notification-fixture.idle-tools-changed', ...rawContext])
-		await sleep(75)
-		await runMcpx([
-			'notification-fixture.progress-stream',
-			'--count',
-			'0',
-			...rawContext,
-		])
-		const afterIdle = await readRegisteredServerDiscoveredAt()
-		expect(afterIdle).not.toBe(beforeIdle)
+		const beforeIdle = await readDiscoveredAt()
+		await repl('await mcpx.notification_fixture.idle_tools_changed()')
+		await Bun.sleep(75)
+		await repl('await mcpx.notification_fixture.progress_stream({ count: 0 })')
+		expect(await readDiscoveredAt()).not.toBe(beforeIdle)
 
-		const status = JSON.parse(
-			(await runMcpx(['@daemon.status', ...rawContext])).stdout,
-		)
+		const status = parseYaml((await runMcpx(['daemon.status'])).stdout)
 		expect(status.servers).toContainEqual(
 			expect.objectContaining({
 				transport: 'stdio',
@@ -197,15 +121,9 @@ describe('notification fixture dogfood', () => {
 			}),
 		)
 
-		const removed = JSON.parse(
-			(
-				await runMcpx([
-					'@server.remove',
-					'--server',
-					'notification-fixture',
-					...rawContext,
-				])
-			).stdout,
+		const removed = parseYaml(
+			(await runMcpx(['server.remove', '--server', 'notification-fixture']))
+				.stdout,
 		)
 		expect(removed).toEqual({
 			server: 'notification-fixture',
@@ -222,32 +140,18 @@ describe('notification fixture dogfood', () => {
 	}, 30_000)
 })
 
-function parseMcpxOutput(stdout: string): {
-	text: string
-	structured: unknown
-	notification: unknown
-} {
-	const notificationMarker = '\n$notification: '
-	const notificationIndex = stdout.indexOf(notificationMarker)
-	const beforeNotification =
-		notificationIndex === -1 ? stdout : stdout.slice(0, notificationIndex)
-	const notification =
-		notificationIndex === -1
-			? undefined
-			: JSON.parse(stdout.slice(notificationIndex + notificationMarker.length))
-
-	const structuredMarker = '\n$structured:'
-	const structuredIndex = beforeNotification.indexOf(structuredMarker)
-	if (structuredIndex === -1) {
-		return { text: beforeNotification, structured: undefined, notification }
-	}
-
-	const text = beforeNotification.slice(0, structuredIndex)
-	const structured = parseYaml(
-		beforeNotification.slice(structuredIndex + 1),
-	) as { $structured: unknown }
-
-	return { text, structured: structured.$structured, notification }
+async function repl(
+	code: string,
+	env: Record<string, string> = {},
+): Promise<Reply> {
+	const { stdout } = await runMcpx(['repl', '--code', code], env)
+	const parsed = parseYaml(stdout) as Reply | string | null
+	// Without a `$mcpx` header the output prints bare.
+	return parsed &&
+		typeof parsed === 'object' &&
+		('$mcpx' in parsed || 'output' in parsed)
+		? parsed
+		: { output: parsed }
 }
 
 async function runMcpx(
@@ -278,14 +182,10 @@ async function runMcpx(
 	return { stdout: stdout.trim(), stderr: stderr.trim() }
 }
 
-async function readRegisteredServerDiscoveredAt(): Promise<string | undefined> {
+async function readDiscoveredAt(): Promise<string | undefined> {
 	const raw = await fs.readFile(
 		path.join(home, '.agents', 'mcpx', 'state-v2', 'schema-cache.json'),
 		'utf8',
 	)
 	return JSON.parse(raw).servers['notification-fixture'].discoveredAt
-}
-
-async function sleep(ms: number): Promise<void> {
-	await new Promise((resolve) => setTimeout(resolve, ms))
 }

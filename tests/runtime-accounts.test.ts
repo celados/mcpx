@@ -189,7 +189,7 @@ describe('Runtime accounts', () => {
 				account: 'c',
 			}),
 		).toMatchObject({
-			error: { message: expect.stringContaining('mcpx @account.add') },
+			error: { message: expect.stringContaining('mcpx account.add') },
 		})
 		expect(
 			await run(runtime, { op: 'listAccounts', serverName: 'higgsfield' }),

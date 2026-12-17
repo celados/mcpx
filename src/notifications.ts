@@ -3,7 +3,7 @@ import type { McpNotification } from './daemon-protocol'
 const NOTIFICATION_BUFFER_CAP_BYTES = 65_536
 const NOTIFICATION_BUFFER_CAP_COUNT = 100
 
-export type NotificationBuffer = {
+type NotificationBuffer = {
 	add: (notification: McpNotification) => void
 	flush: () => McpNotification[]
 	isOversize: () => boolean

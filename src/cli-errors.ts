@@ -12,7 +12,7 @@ export type RuntimeErrorMeta = {
 /**
  * The one translation from a Runtime failure (an `Error` whose `code` is a
  * `RuntimeErrorCode`, or a local transport failure) to the CLI's error
- * contract, so a tool call, a resync and an `@account.*` command report the
+ * contract, so a tool call, a resync and an `account.*` command report the
  * same condition with the same code and next step.
  *
  * `fallback` names everything the Runtime did not classify: `MCP_CALL_FAILED`
@@ -53,7 +53,7 @@ function runtimeCode(error: unknown): RuntimeErrorCode | undefined {
 
 function loginCommand(meta: RuntimeErrorMeta): string {
 	const account = meta.account ? `, account: '${meta.account}'` : ''
-	return `mcpx @account.login "{ server: '${meta.server}'${account} }"`
+	return `mcpx account.login "{ server: '${meta.server}'${account} }"`
 }
 
 function definedFields(meta: RuntimeErrorMeta): Record<string, string> {

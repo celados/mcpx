@@ -2,7 +2,9 @@ import { YAML } from 'bun'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-export type SkillServerDeclaration = {
+import { toJsName } from './names'
+
+type SkillServerDeclaration = {
 	transport?: 'http' | 'stdio'
 	url?: string
 	command?: string
@@ -15,7 +17,7 @@ export type SkillServerDeclaration = {
 	}
 }
 
-export type SkillTemplateInput = {
+type SkillTemplateInput = {
 	cwd: string
 	servers: string[]
 	declarations?: Record<string, SkillServerDeclaration>
@@ -35,21 +37,11 @@ function mcpxSkillPath(cwd: string): string {
 	return path.join(mcpxSkillDir(cwd), 'SKILL.md')
 }
 
-/** The `@doc.peek` address of the servers' tool lists in `commands.md`. */
-export function buildServersDocRef(servers: string[]): string {
-	if (servers.length === 0) {
-		throw new Error('Select at least one MCP server.')
-	}
-	if (servers.length === 1) return `commands.md::${servers[0]!}`
-	return `commands.md::{${servers.join(',')}}`
-}
-
 export function buildMcpxSkillMarkdown(
 	servers: string[],
 	options: SkillMarkdownOptions = {},
 ): string {
 	const projectLocal = options.projectLocal ?? true
-	const docRef = buildServersDocRef(servers)
 	const first = servers[0]!
 	const serverList = servers.map((server) => `- ${server}`).join('\n')
 	const description = projectLocal
@@ -57,6 +49,10 @@ export function buildMcpxSkillMarkdown(
 		: `Use configured MCP servers through mcpx: ${servers.join(', ')}. Trigger when inspecting or operating services backed by these servers.`
 	const scope = projectLocal ? 'project-approved' : 'configured'
 	const troubleshooting = projectLocal ? projectTroubleshootingSection() : ''
+	const serverArg =
+		servers.length === 1
+			? `'${first}'`
+			: `[${servers.map((server) => `'${server}'`).join(', ')}]`
 
 	return `---
 name: ${MCPX_SERVERS_SKILL_NAME}
@@ -72,45 +68,40 @@ ${serverList}
 
 ## Discover
 
-List the ${scope} servers' tools, one line each with its description:
-
 \`\`\`bash
-mcpx @doc.peek '${docRef}'
+mcpx tool.list "{ server: '${first}' }"                      # a server's tools, one line each
+mcpx tool.search "{ q: '<keywords>', server: ${serverArg} }"   # by name, description or field
+mcpx tool.peek "{ server: '${first}', tools: ['<tool>'] }"    # TypeScript signature + REPL call
 \`\`\`
 
-Then read the full input of the tool you picked before calling it:
-
-\`\`\`bash
-mcpx ${first}.<tool> --help
-\`\`\`
-
-Comparing a few candidates: \`mcpx @doc.peek 'commands.md::{${first}.<tool-a>,${first}.<tool-b>}'\`.
+Each line shows the tool's effect: \`[read]\`, \`[write]\` or \`[unknown]\` (no annotation: treat as a write).
 
 ## Call
 
-\`\`\`bash
-mcpx <server>.<tool> '<object>'
-\`\`\`
-
-- Omit the input object when the tool takes no arguments (defaults to \`{}\`).
-- For multi-line or large payloads, pass the whole object as YAML via quoted heredoc (\`|\` block scalars) or \`@file\`:
+Tools are async functions in the stateless REPL, \`mcpx.<server>.<tool>(input, opts?)\`, with
+\`-\` in names written as \`_\` (\`tool.peek\` prints the exact path). The last expression is the output:
 
 \`\`\`bash
-mcpx <server>.<tool> - <<'EOF'
-example: true
-text: |
-  multi-line text
-EOF
-
-mcpx <server>.<tool> @payload.yaml
+mcpx repl --code - <<'JS'
+const issues = await mcpx.${toJs(first)}.<tool>({ /* input */ })
+await mcpx.fs.writeJson('issues.json', issues)
+{ count: issues.length }
+JS
 \`\`\`
 
-- Field values are always literal (no per-field \`-\` or \`@path\`). Quote YAML scalars that would retype (\`'1.10'\`, \`'012'\`, \`'true'\`).
-- Default output is agent-optimized YAML (media saved as \`file saved <path>\`). Pass \`_output: 'raw'\` in the input object (or \`--_output raw\`) only when exact server output matters.
-- Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @doc.peek notifications.md\`.
+- A result is data: \`structuredContent\`, parsed JSON text, plain text, or \`{ kind: 'file', path }\` for saved media.
+- \`opts\`: \`{ account: '<name>' }\` runs one call as that account; \`{ raw: true }\` returns the MCP result untouched.
+- Input is checked against the tool's schema before the call; an \`INVALID_ARGUMENTS\` error names the \`tool.peek\` to read.
+- \`$mcpx.effects\` lists every write and unannotated call; never resend an \`unknown\` one before re-reading remote state.
+- \`mcpx.fs\` reads and writes files inside the working directory (\`mcpx @doc.peek fs.d.ts\`).
 
-Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry and account management (\`@server.*\`, \`@account.*\`) or \`mcpxd\` troubleshooting, start at \`mcpx --help\` and \`mcpx @doc.list\`.
+Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; registration and accounts (\`server.*\`, \`account.*\`) are the user's. Start at \`mcpx --help\` for anything else.
 ${troubleshooting}`
+}
+
+/** A server's REPL module key as `tool.peek` prints it (no collision check). */
+function toJs(server: string): string {
+	return toJsName(server, 'server')
 }
 
 export function buildInstallReferenceMarkdown(): string {
@@ -166,7 +157,7 @@ export function buildAddCommand(
 			command: declaration.command,
 		}
 		if (declaration.args?.length) input.args = declaration.args
-		return `mcpx @server.add ${shellQuote(JSON.stringify(input))}`
+		return `mcpx server.add ${shellQuote(JSON.stringify(input))}`
 	}
 
 	if (!declaration.url) return undefined
@@ -182,11 +173,11 @@ export function buildAddCommand(
 			bearer.map(([account, env]) => [account, `env:${env}`]),
 		)
 	}
-	const commands = [`mcpx @server.add ${shellQuote(JSON.stringify(input))}`]
+	const commands = [`mcpx server.add ${shellQuote(JSON.stringify(input))}`]
 	const strategy = declaration.auth?.selection?.strategy
 	if (bearer.length > 1 && strategy && strategy !== 'pinned')
 		commands.push(
-			`mcpx @account.select ${shellQuote(JSON.stringify({ server: name, strategy }))}`,
+			`mcpx account.select ${shellQuote(JSON.stringify({ server: name, strategy }))}`,
 		)
 	return commands.join('\n')
 }
@@ -200,64 +191,59 @@ export function buildServersReferenceMarkdown(
 	)
 
 	// Collaborators only see server names in SKILL.md. The declared (secret-free)
-	// @server.add recipe has to travel with the skill or they cannot reconstruct setup.
+	// server.add recipe has to travel with the skill or they cannot reconstruct setup.
 	return `# Project MCP servers
 
-Read this when a listed server is missing from \`mcpx\` or has no tools, an
-unknown-server error appears, or a call returns \`REAUTH_REQUIRED\` /
-\`Credentials for <server> must be refreshed\`.
+Read this when a listed server is missing from \`mcpx server.list\` or has no
+tools, or a call fails with \`SERVER_NOT_FOUND\`, \`NO_TOOLS\` or \`REAUTH_REQUIRED\`.
 
 Project-approved servers live in the user's global mcpx registry, not in this
-repository. Reconstruct a missing server with \`mcpx @server.add\` using the
+repository. Reconstruct a missing server with \`mcpx server.add\` using the
 recipe below.
 
 ## Diagnose
 
 \`\`\`bash
-mcpx @doc.toc commands.md
+mcpx server.list
 \`\`\`
 
 If that command is missing, read [install.md](install.md) first. Otherwise
-compare the listed \`<server>.*\` groups (or \`<server>.<tool>\` entries) against
-the project-approved servers in \`SKILL.md\`, or probe one server directly with
-\`mcpx <server> --help\`. Each server is in one of three states:
+compare its servers against the project-approved ones in \`SKILL.md\`. Each
+server is in one of three states:
 
-- **Not registered** — \`mcpx <server> --help\` answers \`UNKNOWN_COMMAND\`.
-  Register it below.
-- **Registered, no tools cached yet** (usually waiting for sign-in) —
-  \`mcpx <server> --help\` shows \`(no visible commands)\` and
-  \`mcpx @doc.peek 'commands.md::<server>'\` answers \`UNKNOWN_COMMAND\`. Do not
-  re-add it: check \`mcpx @account.list "{ server: '<server>' }"\` and see
-  [Authenticate](#authenticate).
-- **Ready** — \`mcpx @doc.peek 'commands.md::<server>'\` lists its tools and
-  \`mcpx <server>.<tool> --help\` shows one tool's input. Return to the skill.
+- **Not registered** — absent from \`server.list\`. Register it below.
+- **Registered, no tools** — \`tools: 0\` with \`status: reauth-required\` or
+  \`unreachable\`. Do not re-add it: see [Authenticate](#authenticate), or retry
+  the listing with \`mcpx server.refresh "{ server: '<server>' }"\`.
+- **Ready** — \`status: ok\` and a tool count. Return to the skill.
 
 ## Register missing servers
 
-Run only the \`@server.add\` command for a server that is absent.
+Run only the \`server.add\` command for a server that is absent.
 
 ${sections.join('\n')}
 ## Authenticate
 
-An ordinary \`mcpx <server>.<tool>\` call refreshes expired OAuth tokens itself.
-When browser authorization is needed — including the first call to a protected
-tool on a server that lists its tools anonymously — the call prints the authorization URL to
-stderr and waits up to 5 minutes; share that URL with the user and let the call
-finish. If a call still returns \`REAUTH_REQUIRED\` (for example, a provider
-that needs a manual OAuth client and no terminal is available), run:
+An ordinary call refreshes expired OAuth tokens itself. When browser
+authorization is needed — including the first call to a protected tool on a
+server that lists its tools anonymously — the call prints the authorization URL
+to stderr and waits up to 5 minutes; share that URL with the user and let the
+call finish. If a call still fails with \`REAUTH_REQUIRED\` (for example, a
+provider that needs a manual OAuth client and no terminal is available), the
+user runs:
 
 \`\`\`bash
-mcpx @account.login "{ server: '<server>' }"
+mcpx account.login "{ server: '<server>' }"
 \`\`\`
 
-A server may hold several accounts (\`mcpx @account.list "{ server: '<server>' }"\`).
-To run one call as a specific account, include \`_account: '<account>'\` in the tool call input (or \`--_account <account>\`);
-change the server's default only when the user asks (\`@account.select\`).
+A server may hold several accounts (\`mcpx account.list "{ server: '<server>' }"\`).
+To run one call as a specific account pass \`{ account: '<account>' }\` as the
+call's second argument in the REPL; change the server's default only when the
+user asks (\`account.select\`).
 
 If the current session is not a TTY, ask the user to run it in their terminal.
 
-Once \`mcpx <server> --help\` lists the tools of each needed server, return to
-the skill.
+Once \`mcpx server.list\` shows each needed server ready, return to the skill.
 `
 }
 
@@ -320,7 +306,7 @@ function projectTroubleshootingSection(): string {
 Stay on Discover/Call unless one of these symptoms appears:
 
 - \`mcpx\` is missing (\`command not found\`, not on \`PATH\`, or \`mcpx --version\` fails) → [references/install.md](references/install.md)
-- A listed server is missing from \`mcpx\` or lists no tools, or a call returns \`REAUTH_REQUIRED\` / \`Credentials for … must be refreshed\` → [references/servers.md](references/servers.md)
+- A listed server is missing from \`mcpx server.list\` or has no tools, or a call fails with \`SERVER_NOT_FOUND\` / \`NO_TOOLS\` / \`REAUTH_REQUIRED\` → [references/servers.md](references/servers.md)
 `
 }
 
@@ -334,7 +320,7 @@ function renderServerSection(
 		? ['```bash', command, '```', ...notes.map((note) => `\n${note}`)].join(
 				'\n',
 			)
-		: 'No stored `@server.add` recipe. Ask the user for the MCP URL or stdio command, then register it with `mcpx @server.add`.'
+		: 'No stored `server.add` recipe. Ask the user for the MCP URL or stdio command, then register it with `mcpx server.add`.'
 
 	return `### ${name}
 
@@ -360,7 +346,7 @@ function serverNotes(declaration: SkillServerDeclaration): string[] {
 	}
 	if (hasSecretBearer(declaration)) {
 		notes.push(
-			"This server requires a bearer token that was not stored as an environment reference. Ask the user for the token and set `bearer: 'env:NAME'` or a literal bearer value in the `@server.add` input.",
+			"This server requires a bearer token that was not stored as an environment reference. Ask the user for the token and set `bearer: 'env:NAME'` or a literal bearer value in the `server.add` input.",
 		)
 	}
 	return notes

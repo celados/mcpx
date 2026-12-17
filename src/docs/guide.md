@@ -1,57 +1,68 @@
 ---
 type: Guide
 title: mcpx usage guide
-description: How to find, call and troubleshoot the user's registered MCP server tools through mcpx, and which registry, account and daemon operations are the user's to run.
+description: How to find, call and troubleshoot the user's MCP server tools through the mcpx REPL, and which registry, account and daemon operations are the user's to run.
 ---
 
 # mcpx
 
-Acts as the user's global MCP registry (`~/.agents/mcpx/state-v2/`): every registered server (PostHog, Sentry, Cloudflare, ...) is mounted as a command group `<server>`, and each MCP tool is `<server>.<tool>`.
-
-The command surface depends on the registry, so read only the slice you need. `commands.md` is projected from the live registry:
-
-- `mcpx @doc.toc commands.md` — every server and mcpx command, one line each.
-- `mcpx @doc.peek 'commands.md::<server>'` — one server's tools, one line each with its description.
-- `mcpx @doc.peek 'commands.md::{<server>.<a>,<server>.<b>}'` — a shortlist.
-- `mcpx <server>.<tool> --help` — one tool's full input contract.
+mcpx holds the user's global MCP registry (`~/.agents/mcpx/state-v2/`). In the REPL every registered server is `mcpx.<server>` and each tool an async function `mcpx.<server>.<tool>(input?, opts?)`. The CLI around it finds tools and manages servers; it never calls a tool itself.
 
 ## Everywhere
 
-- Registration and OAuth are human-owned. If a needed server is missing or unauthenticated, stop and ask the user. Don't hand-edit files under `~/.agents/mcpx/state-v2/` unless they ask for registry surgery.
-- Default output is agent-optimized (YAML for structured content, text passed through, media saved as `file saved <path>`). Pass `_output: 'raw'` in the input object (or `--_output raw`) only when exact server output matters.
-- Errors arrive under `$mcpx.error` with an UPPER_SNAKE `code`, a `message` and, when there is one, a `hint` to run next. A usage error (wrong path, input the schema rejects) is printed on stdout with exit 64; a failed call goes to stderr with exit 1.
+- Registration, sign-in and account selection are the user's. When a server is missing or must sign in again, stop and ask; don't hand-edit `~/.agents/mcpx/state-v2/`.
+- Errors arrive under `$mcpx.error` with an UPPER_SNAKE `code`, a `message` and usually a `hint` to run next. Input the CLI rejects prints on stdout with exit 64; a failed call goes to stderr with exit 1.
 
-## Approaching a server
+## Finding a tool
 
-1. Pick the likely server from the request. `mcpx @doc.toc commands.md` lists the servers and their tool counts when you don't know which one.
-2. Run `mcpx @doc.peek 'commands.md::<server>'` and pick the tool from its descriptions; when only one or two tools look right, confirm the input with `mcpx <server>.<tool> --help`.
+1. `mcpx server.list` — every server with its tool count, auth and health, from the cache (no MCP traffic). A `jsName` field shows the REPL spelling when it differs.
+2. `mcpx tool.list "{ server: '<server>' }"` — one line per tool: `name [read|write|unknown] summary`, plus `(js: …)` when the REPL name differs. Long servers page (`offset`, `limit`); the notice names the next page.
+3. `mcpx tool.search "{ q: '<keywords>' }"` — across servers (or `server: ['a', 'b']`), over names, titles, descriptions and input field names. Keywords must all match; a query with regex characters is a smart-case regex.
+4. `mcpx tool.peek "{ server: '<server>', tools: ['<tool>', …] }"` — the TypeScript signature (required and optional fields, enums, nested shapes, field docs), the effect, the full description and a copy-pasteable call. Read it before the first call to a tool.
 
-## Calling a tool — `<server>.<tool>`
+## Calling tools — `repl`
 
-- Call as `mcpx <server>.<tool> "<object>"`, or omit the object when the tool takes no arguments (defaults to `{}`). The object is the complete tool input: one quoted token, or the whole object as YAML/JSON5 from `@file` or stdin (`-`).
-- Put multi-line text in a quoted heredoc (`- <<'EOF'`) with `|` block scalars. Field values are literal: no field takes `-` or `@path`. Quote scalars YAML would retype (`'1.10'`, `'012'`, `'true'`). A file or stdin starting with `{` is read as JSON5.
-- Tool results may include `$notifications` (progress, server events). Ignore them unless the task depends on them; format and special cases: `mcpx @doc.peek notifications.md`.
+```sh
+mcpx repl --code - <<'JS'
+const page = await mcpx.linear.list_issues({ team: 'ENG', first: 50 })
+const open = page.nodes.filter((issue) => issue.state !== 'Done')
+await mcpx.fs.writeJson('open-issues.json', open)
+{ open: open.length }
+JS
+```
 
-## Registering servers — `@server.*`
+- One stateless program per run: top-level `await`, and the last expression is the output. Nothing survives between runs; save what you need with `mcpx.fs`.
+- Names: `-` and other non-identifier characters read as `_` (`get-user` → `get_user`), a tool starting with a digit gets `t_`. When two names collide one gets `_2`; `tool.peek` prints the exact path.
+- Input is checked against the tool's schema before the call: `INVALID_ARGUMENTS` names each field and the `tool.peek` to read. Omit the input when the tool takes none.
+- A result is data: `structuredContent`, else parsed JSON text, plain text as a string, media as `{ kind: 'file', path, mimeType, bytes }` (already saved), several content parts as an array. A tool error throws `MCP_TOOL_ERROR`; catch it in code to keep going.
+- `opts`: `{ account: '<name>' }` runs this one call as that account; `{ raw: true }` returns the MCP result untouched (`content`, `structuredContent`, `isError`).
+- `$mcpx.effects` lists every call that is not a read (writes and tools without annotations) and every file write. An `unknown` receipt may have run: re-read remote state before resending.
+- `$mcpx.notices` carries what the call disclosed: which account ran it on multi-account servers, server progress and events, a refreshed tool list. Read `notifications.md` only if the task depends on them.
+- `mcpx.fs` (`mcpx @doc.peek fs.d.ts`) reads and writes inside the working directory only.
 
-Only when the user asks. After `@server.add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ server: '<server>' }` to `@server.remove` non-interactively (omitting `server` prompts on TTY). Signatures: `mcpx @server.add --help`, or `mcpx @doc.peek 'commands.md::{@server.add,@server.remove}'`.
+## When a call fails
 
-## Accounts — `@account.*`
+- `SERVER_NOT_FOUND` / `UNKNOWN_TOOL` — check spelling with `server.list` / `tool.search`; `did_you_mean` lists close names. mcpx re-lists a server once before calling a tool unknown.
+- `REAUTH_REQUIRED` — the user signs in: `mcpx account.login "{ server: '<server>' }"` (browser, needs their terminal).
+- `NO_TOOLS` — the server was unreachable when last listed: `mcpx server.refresh "{ server: '<server>' }"`.
+- A call that needs browser sign-in prints the URL on stderr and waits up to 5 minutes: share the URL with the user.
 
-A server can hold several named accounts (credentials); `mcpx @account.list "{ server: '<server>' }"` shows them, their health and the selection (`pinned (<account>)`, `round-robin`, `random`). On a multi-account server, results and errors carry `$account: <name>`.
+## Registering servers — `server.*`
 
-- To run one call as a specific account, include `_account: '<account>'` in the tool call input (or `--_account <account>`). Prefer this for per-task choices: `@account.select` changes the user's global default and affects every other agent, so call it only when the user asks.
-- `@account.add`, `@account.login` (browser sign-in, needs a TTY; otherwise ask the user to run it), `@account.select` and `@account.remove` are user-owned like registration.
-- A rotated call that reports `No account of <server> could take the call` needs the user to sign one in again with `@account.login`.
+Only when the user asks. `server.add` registers an HTTP (`url`, optional `bearer`) or stdio (`command`, `args`, `env`) server, signs in if it asks for OAuth and lists its tools. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. `server.remove` takes `{ server }`; `server.refresh` re-lists tools now. Signatures: `mcpx server.add --help`.
 
-## Project-local skills — `@skill-install`
+## Accounts — `account.*`
 
-When the user wants a project to expose only an approved set of servers, `mcpx @skill-install "{ servers: 'posthog,sentry' }"` writes `.agents/skills/mcpx-servers/` (distinct from `mcpx`'s own skill; includes router plus install and server-recovery references). Always pass `servers` non-interactively (omitting it prompts on TTY). `{ show: 'sentry' }` prints a one-server skill to stdout without writing files. It does not replace `@server.add`.
+A server can hold several named accounts. `mcpx account.list "{ server: '<server>' }"` shows each, its health and the selection (`pinned`, `round-robin`, `random`). For a per-task choice pass `{ account }` to the call; `account.select` changes the user's global default for every agent, so run it only when asked. `account.add`, `account.login`, `account.select` and `account.remove` are the user's, like registration. A rotated call that reports `No account of <server> could take the call` needs the user to sign one in again.
 
-## Daemon — `@daemon.*`
+## Project skills — `skill.install`
 
-`mcpxd` keeps sessions warm and is normally invisible. For stuck sessions, surprising eviction or schema drift read `mcpx @doc.toc daemon.md` before filing an issue.
+When the user wants a project to name its approved servers, `mcpx skill.install "{ servers: ['posthog', 'sentry'] }"` writes `.agents/skills/mcpx-servers/` (with install and server-recovery references); `{ show: 'sentry' }` prints a one-server skill instead.
+
+## Daemon — `daemon.*`
+
+`mcpxd` keeps sessions warm and is normally invisible. For stuck sessions, surprising eviction or schema drift read `mcpx @doc.peek daemon.md` before filing an issue.
 
 ## Feedback
 
-Capture the exact command, input and the `$mcpx.error` block, then `gh issue create -R celados/mcpx --title "bug: <summary>" --body "<repro>"`.
+Capture the exact command, code and the `$mcpx.error` block, then `gh issue create -R celados/mcpx --title "bug: <summary>" --body "<repro>"`.

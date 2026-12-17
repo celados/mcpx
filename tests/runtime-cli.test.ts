@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 const mainPath = path.join(import.meta.dir, '..', 'src', 'main.ts')
+const repl = (code: string) => ['repl', '--code', code]
+const echo = repl('await mcpx.controlled.echo()')
 const fixtureServers: Bun.Server<unknown>[] = []
-const rawContext = ['--_output', 'raw']
 describe('Runtime CLI adapter lifecycle', () => {
 	let home: string
 
@@ -14,7 +16,7 @@ describe('Runtime CLI adapter lifecycle', () => {
 	})
 
 	afterEach(async () => {
-		await runCli(['@daemon.stop', ...rawContext]).catch(() => {})
+		await runCli(['daemon.stop']).catch(() => {})
 		await Promise.all(
 			fixtureServers.splice(0).map((server) => server.stop(true)),
 		)
@@ -26,56 +28,47 @@ describe('Runtime CLI adapter lifecycle', () => {
 		await addFixture(fixture.url)
 
 		const active = Array.from({ length: 5 }, () =>
-			spawnCli([
-				'controlled.controlled',
-				'--scenario',
-				'acknowledge',
-				...rawContext,
-			]),
+			spawnCli(
+				repl("await mcpx.controlled.controlled({ scenario: 'acknowledge' })"),
+			),
 		)
 		await waitFor(async () => {
-			const status = await runCli(['@daemon.status', ...rawContext])
+			const status = await runCli(['daemon.status'])
 			if (status.exitCode !== 0) return false
-			const session = JSON.parse(status.stdout).servers[0]
+			const session = parseYaml(status.stdout).servers[0]
 			return session?.activeCalls === 1 && session?.queuedCalls === 4
 		})
 
 		for (const child of active) child.kill()
 		await Promise.all(active.map((child) => child.exited))
 		await waitFor(async () => {
-			const status = await runCli(['@daemon.status', ...rawContext])
+			const status = await runCli(['daemon.status'])
 			return (
 				status.exitCode === 0 &&
-				JSON.parse(status.stdout).servers[0]?.activeCalls === 0
+				parseYaml(status.stdout).servers[0]?.activeCalls === 0
 			)
 		})
 
-		const reused = await runCli(['controlled.echo', ...rawContext])
-		expect(reused).toEqual({
-			exitCode: 0,
-			stdout: 'echo-ok\n',
-			stderr: '',
-		})
+		const reused = await runCli(echo)
+		expect(reused.exitCode).toBe(0)
+		expect(reused.stderr).toBe('')
+		expect(parseYaml(reused.stdout).output).toBe('echo-ok')
 	}, 10_000)
 
 	it('exits five concurrent success and error CLIs without surviving PIDs', async () => {
 		const fixture = startHttpFixture()
 		await addFixture(fixture.url)
-		const successes = Array.from({ length: 5 }, () =>
-			spawnObserved(['controlled.echo', ...rawContext]),
-		)
+		const successes = Array.from({ length: 5 }, () => spawnObserved(echo))
 		const successResults = await Promise.all(successes.map(waitForExit))
-		expect(successResults).toEqual(
-			Array.from({ length: 5 }, () => ({
-				exitCode: 0,
-				stdout: 'echo-ok\n',
-				stderr: '',
-			})),
-		)
+		for (const result of successResults) {
+			expect(result.exitCode).toBe(0)
+			expect(result.stderr).toBe('')
+			expect(parseYaml(result.stdout).output).toBe('echo-ok')
+		}
 		for (const child of successes) expect(isAlive(child.pid)).toBe(false)
 
 		const failures = Array.from({ length: 5 }, () =>
-			spawnObserved(['controlled.fail', ...rawContext]),
+			spawnObserved(repl('await mcpx.controlled.fail()')),
 		)
 		const failureResults = await Promise.all(failures.map(waitForExit))
 		expect(failureResults.every((result) => result.exitCode === 1)).toBe(true)
@@ -98,9 +91,7 @@ describe('Runtime CLI adapter lifecycle', () => {
 	it('treats a closed stdout pipe as a bounded terminal path', async () => {
 		const fixture = startHttpFixture()
 		await addFixture(fixture.url)
-		const children = Array.from({ length: 5 }, () =>
-			spawnCli(['controlled.echo', ...rawContext]),
-		)
+		const children = Array.from({ length: 5 }, () => spawnCli(echo))
 		await Promise.all(children.map((child) => child.stdout.cancel()))
 		const exitCodes = await Promise.all(
 			children.map((child) =>
@@ -118,10 +109,8 @@ describe('Runtime CLI adapter lifecycle', () => {
 		await seedExpiredOAuth(fixture.url, fixture.issuer)
 		// Cold-start polling can let the first 25 ms refresh finish before later
 		// processes connect; start the daemon so this test isolates flow sharing.
-		expect((await runCli(['@daemon.status', ...rawContext])).exitCode).toBe(0)
-		const refreshes = Array.from({ length: 5 }, () =>
-			spawnObserved(['controlled.echo', ...rawContext]),
-		)
+		expect((await runCli(['daemon.status'])).exitCode).toBe(0)
+		const refreshes = Array.from({ length: 5 }, () => spawnObserved(echo))
 		const results = await Promise.all(refreshes.map(waitForExit))
 
 		expect(results.every((result) => result.exitCode === 0)).toBe(true)
@@ -136,15 +125,15 @@ describe('Runtime CLI adapter lifecycle', () => {
 	it('cancels an active authorization flow before Runtime stop completes', async () => {
 		const fixture = startHttpFixture({ holdToken: true })
 		await seedExpiredOAuth(fixture.url, fixture.issuer)
-		const refresh = spawnObserved(['controlled.echo', ...rawContext])
+		const refresh = spawnObserved(echo)
 		await waitFor(async () => fixture.tokenRequests() === 1)
 
-		const stopped = await runCli(['@daemon.stop', ...rawContext])
+		const stopped = await runCli(['daemon.stop'])
 		const refreshResult = await waitForExit(refresh)
 
 		expect(stopped.exitCode).toBe(0)
 		// The stop cancels the resync of the uncached tool: a runtime failure on
-		// stderr (exit 1), never an unknown-command verdict the server never gave.
+		// stderr (exit 1), never an unknown-tool verdict the server never gave.
 		expect(refreshResult.exitCode).toBe(1)
 		expect(refreshResult.stdout).toBe('')
 		expect(refreshResult.stderr).toContain('$mcpx:\n  error:\n')
@@ -155,12 +144,11 @@ describe('Runtime CLI adapter lifecycle', () => {
 
 	async function addFixture(url: string): Promise<void> {
 		const added = await runCli([
-			'@server.add',
+			'server.add',
 			'--server',
 			'controlled',
 			'--url',
 			url,
-			...rawContext,
 		])
 		expect(added.exitCode).toBe(0)
 	}

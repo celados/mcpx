@@ -280,7 +280,7 @@ export class McpRuntime {
 	/**
 	 * Makes each server's credential usable — interactively, since someone is
 	 * waiting — and lists its tools into the Schema Cache. Used by
-	 * `@server.add` and a CLI that met a tool or field its cache did not know.
+	 * `server.add` and a CLI that met a tool or field its cache did not know.
 	 * `account` lists as that Account (a Call overriding its Selection).
 	 */
 	async #syncSchemas(

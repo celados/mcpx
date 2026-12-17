@@ -20,3 +20,6 @@ export async function ensureDaemonDir(): Promise<void> {
 	})
 	await fs.chmod(daemonDir(), 0o700).catch(() => {})
 }
+
+/** The argv that turns this executable into mcpxd (never an argc command). */
+export const DAEMON_SERVER_ARG = '__mcpxd'

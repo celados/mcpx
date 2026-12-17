@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-import { runDaemonServer } from './daemon-server'
-import { runMcpx } from './router'
+import { DAEMON_SERVER_ARG } from './daemon-paths.ts'
 
-const argv = process.argv.slice(2)
-if (argv[0] === '@daemon.server') {
+if (process.argv[2] === DAEMON_SERVER_ARG) {
+	const { runDaemonServer } = await import('./daemon-server.ts')
 	await runDaemonServer()
 } else {
-	process.exit(await runMcpx(argv, process.cwd(), import.meta.path))
+	const { default: app } = await import('./index.ts')
+	process.exit(await app.run())
 }

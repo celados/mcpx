@@ -132,7 +132,7 @@ describe('OAuth discovered from a call-time challenge', () => {
 		)
 	})
 
-	it('signs in during @server.add, @account.login replaces the grant, @account.add adds one', async () => {
+	it('signs in during server.add, account.login replaces the grant, account.add adds one', async () => {
 		const fixture = serveMixedAuthServer({ protectAll: true })
 		const root = await fs.mkdtemp(path.join(tmpdir(), 'mcpx-signin-'))
 		roots.push(root)

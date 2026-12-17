@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-import { daemonOutputEnvelope } from '../src/daemon-result'
 import { createNotificationBuffer } from '../src/notifications'
-import { renderOutput } from '../src/output'
 
 describe('notification buffer', () => {
 	it('aggregates intermediate progress notifications by token', () => {
@@ -53,25 +51,5 @@ describe('notification buffer', () => {
 
 		expect(buffer.isOversize()).toBe(true)
 		expect(buffer.flush()).toHaveLength(101)
-	})
-
-	it('does not expose JSON-RPC transport fields in rendered notifications', async () => {
-		const output = await renderOutput(
-			daemonOutputEnvelope({
-				result: { content: [{ type: 'text', text: 'ok' }] },
-				notifications: [
-					{
-						method: 'notifications/custom/event',
-						params: { ok: true },
-						jsonrpc: '2.0',
-					} as never,
-				],
-			}),
-			{ output: 'optimized' },
-		)
-
-		expect(output).toBe(
-			'ok\n$notification: [{"method":"notifications/custom/event","params":{"ok":true}}]\n',
-		)
 	})
 })

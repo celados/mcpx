@@ -5,8 +5,8 @@ import type {
 	RuntimeFrame,
 } from './runtime-protocol'
 
-export type RuntimeCallState = 'accepted' | 'queued' | 'active' | 'terminal'
-export type CallCancellationCause =
+type RuntimeCallState = 'accepted' | 'queued' | 'active' | 'terminal'
+type CallCancellationCause =
 	| 'caller-disconnected'
 	| 'runtime-stopping'
 	| 'timeout'

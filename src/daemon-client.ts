@@ -1,7 +1,11 @@
 import net from 'node:net'
 
 import { requestJsonLine } from './daemon-io'
-import { ensureDaemonDir, daemonSocketPath } from './daemon-paths'
+import {
+	DAEMON_SERVER_ARG,
+	ensureDaemonDir,
+	daemonSocketPath,
+} from './daemon-paths'
 import {
 	DAEMON_PROTOCOL_VERSION,
 	helloMessage,
@@ -25,7 +29,7 @@ export async function ensureDaemon(mainPath: string): Promise<void> {
 	}
 
 	await ensureDaemonDir()
-	Bun.spawn([process.execPath, mainPath, '@daemon.server'], {
+	Bun.spawn([process.execPath, mainPath, DAEMON_SERVER_ARG], {
 		env: { ...process.env, MCPX_DAEMON_SERVER: '1' },
 		stdin: 'ignore',
 		stdout: 'ignore',

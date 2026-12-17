@@ -420,7 +420,7 @@ describe('Runtime authentication', () => {
 				error: {
 					code: 'reauth-required',
 					message:
-						'Credentials for fixture must be refreshed: OAuth client credentials must be entered interactively (Interactive terminal required.). Run mcpx @account.login in a terminal',
+						'Credentials for fixture must be refreshed: OAuth client credentials must be entered interactively (Interactive terminal required.). Run mcpx account.login in a terminal',
 				},
 			},
 		])

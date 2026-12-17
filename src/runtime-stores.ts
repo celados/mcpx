@@ -12,7 +12,7 @@ import type {
 	ToolDefinition,
 } from './types'
 
-import { DEFAULT_ACCOUNT, assignCommandNames } from './names'
+import { DEFAULT_ACCOUNT } from './names'
 
 const STATE_DIR = 'state-v2'
 const REGISTRY_FILE = 'registry.json'
@@ -24,14 +24,14 @@ const LEGACY_CREDENTIALS_FILE = 'tokens.json'
 const LEGACY_REGISTRY_BACKUP = 'servers.v1.backup.json'
 const LEGACY_CREDENTIALS_BACKUP = 'tokens.v1.backup.json'
 
-export type BearerSource = { kind: 'env'; name: string } | { kind: 'stored' }
+type BearerSource = { kind: 'env'; name: string } | { kind: 'stored' }
 
 /**
  * Only credentialed HTTP servers hold Accounts (ADR 0012). An `oauth` server
  * with no Accounts has not signed in yet; its pin names the Account the first
  * sign-in creates.
  */
-export type DeclaredAuth =
+type DeclaredAuth =
 	| { kind: 'none' }
 	| { kind: 'oauth'; accounts: string[]; selection: AccountSelection }
 	| {
@@ -41,7 +41,7 @@ export type DeclaredAuth =
 			selection: AccountSelection
 	  }
 
-export type DeclaredHttpServer = Omit<
+type DeclaredHttpServer = Omit<
 	HttpServerConfig,
 	| 'headers'
 	| 'tools'
@@ -58,7 +58,7 @@ type DeclaredStdioServer = Omit<
 
 export type DeclaredServer = DeclaredHttpServer | DeclaredStdioServer
 
-export type DeclaredRegistry = {
+type DeclaredRegistry = {
 	version: 3
 	servers: Record<string, DeclaredServer>
 }
@@ -89,7 +89,7 @@ export type ServerSchemaState = {
 	dirty?: boolean
 }
 
-export type SchemaCache = {
+type SchemaCache = {
 	version: 1
 	servers: Record<string, ServerSchemaState>
 }
@@ -490,16 +490,18 @@ function migrateLegacyBearer(
 	}
 }
 
+// Pre-1.0 caches also carry the CLI `commandName` each tool routed as.
 function normalizeTools(tools: ToolDefinition[]): ToolDefinition[] {
-	const commandNames = assignCommandNames(tools.map((tool) => tool.name))
 	return tools.map((tool) => {
-		const { outputSchema: _outputSchema, ...rest } = tool as ToolDefinition & {
+		const {
+			outputSchema: _outputSchema,
+			commandName: _commandName,
+			...rest
+		} = tool as ToolDefinition & {
 			outputSchema?: unknown
+			commandName?: unknown
 		}
-		return {
-			...rest,
-			commandName: commandNames.get(tool.name) ?? tool.name,
-		}
+		return rest
 	})
 }
 

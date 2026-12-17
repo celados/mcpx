@@ -2,11 +2,18 @@
 	"$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
 	// Spawned as child processes by the tests and the prototype, or loaded by vitest oracle config.
 	"entry": [
+		// `bun run build` (vp build -c build.vite.config.ts).
+		"build.vite.config.ts",
 		"tests/fixtures/*.mjs",
 		"prototypes/**/*.mjs",
 		"vitest.oracle.config.ts",
 		"tests/oracle/**/*.oracle.ts",
 	],
-	// Every module exposes its internals to tests as `__test`.
-	"ignoreExports": [{ "file": "src/**", "exports": ["__test"] }],
+	"ignoreExports": [
+		// Every module exposes its internals to tests as `__test`.
+		{ "file": "src/**", "exports": ["__test"] },
+		// REPL modules: every export (ops and the guest types their signatures
+		// name) is the guest contract argc-repl projects into `<key>.d.ts`.
+		{ "file": "src/repl/fs.ts", "exports": ["*"] },
+	],
 }

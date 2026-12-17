@@ -61,7 +61,7 @@ export type McpConnection = {
 	updateToken: (token: string | undefined) => void
 }
 
-export type ConnectMcpClientOptions = {
+type ConnectMcpClientOptions = {
 	headers?: Record<string, string> | undefined
 	token?: string | undefined
 	sessionId?: string | undefined

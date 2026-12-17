@@ -16,7 +16,7 @@ export type RuntimeCaller = {
 	send: (frame: RuntimeFrame) => Promise<void>
 }
 
-export type InMemoryRuntimeCaller = RuntimeCaller & {
+type InMemoryRuntimeCaller = RuntimeCaller & {
 	frames: RuntimeFrame[]
 	disconnect: () => void
 }

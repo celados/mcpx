@@ -11,7 +11,9 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/build.sh [--bump patch|minor|major] [--outfile PATH]
 
-Build the mcpx Bun JS bundle.
+Build the mcpx executable Bun bundle (vp build -c build.vite.config.ts): argc
+compiles the guides, commands.md, repl.md and the REPL modules' .d.ts and
+bindings into it.
 
 Options:
   --bump KIND    Increment package.json version before building.
@@ -103,14 +105,9 @@ ENTRY_NAME="$(basename "$OUTFILE")"
 
 mkdir -p "$OUTDIR"
 rm -f "$OUTFILE" "$OUTFILE.map"
-# The installer fetches one release asset, so linked maps make every installed
-# invocation warn about a file that can never be present.
-bun build ./src/main.ts \
-  --target=bun \
-  --format=esm \
-  --minify \
-  --outdir="$OUTDIR" \
-  --entry-naming="$ENTRY_NAME"
+# The installer fetches one release asset: no source map beside it.
+MCPX_BUILD_OUTDIR="$OUTDIR" MCPX_BUILD_ENTRY="$ENTRY_NAME" \
+  bunx vp build -c build.vite.config.ts --logLevel warn
 chmod +x "$OUTFILE"
 
 echo "Built mcpx v$VERSION at $OUTFILE"

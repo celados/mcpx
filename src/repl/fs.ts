@@ -1,0 +1,140 @@
+/**
+ * @file Files in the working directory. Every path resolves inside it
+ * (symlinks included); mcpx's own state is refused with `PATH_DENIED`. Each
+ * write is listed in `$mcpx.effects`. Text is UTF-8; pass
+ * `{ encoding: 'base64' }` to write bytes. Media a tool returned is already a
+ * file: its `path` is absolute, read it with your own tools.
+ */
+import type { Call } from '@celados/argc-repl'
+
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from 'node:fs'
+import { dirname } from 'node:path'
+
+import type { McpxTurn } from './turn'
+
+import { confine, shown } from './confine'
+
+export type WriteOptions = {
+	/** How `data` is encoded: `utf8` (default) or `base64` bytes. */
+	encoding?: 'utf8' | 'base64'
+}
+
+export type Written = {
+	/** Path relative to the working directory. */
+	path: string
+	bytes: number
+}
+
+export type Entry = {
+	name: string
+	type: 'file' | 'directory' | 'symlink' | 'other'
+}
+
+/** Read a file as UTF-8 text. */
+export async function readText(
+	call: Call<McpxTurn>,
+	path: string,
+): Promise<string> {
+	call.check()
+	return readFileSync(confine(call.context, path), 'utf8')
+}
+
+/** Read and parse a JSON file. */
+export async function readJson(
+	call: Call<McpxTurn>,
+	path: string,
+): Promise<unknown> {
+	call.check()
+	return JSON.parse(readFileSync(confine(call.context, path), 'utf8'))
+}
+
+function write(
+	call: Call<McpxTurn>,
+	op: string,
+	path: string,
+	bytes: Uint8Array | string,
+): Written {
+	const target = confine(call.context, path)
+	const size =
+		typeof bytes === 'string' ? Buffer.byteLength(bytes) : bytes.byteLength
+	const relative = shown(call.context, target)
+	const reservation = call.effect({
+		op,
+		summary: { path: relative, bytes: size },
+	})
+	reservation.dispatch(() => {
+		mkdirSync(dirname(target), { recursive: true })
+		writeFileSync(target, bytes)
+	})
+	reservation.prove({ kind: 'applied' })
+	return { path: relative, bytes: size }
+}
+
+/**
+ * Create or replace a file, creating missing parent directories.
+ * @effect write
+ */
+export async function writeFile(
+	call: Call<McpxTurn>,
+	path: string,
+	data: string,
+	options?: WriteOptions,
+): Promise<Written> {
+	call.check()
+	const bytes =
+		options?.encoding === 'base64'
+			? new Uint8Array(Buffer.from(data, 'base64'))
+			: data
+	return write(call, 'fs.writeFile', path, bytes)
+}
+
+/**
+ * Write `value` as JSON (2-space indented), creating missing parent directories.
+ * @effect write
+ */
+export async function writeJson(
+	call: Call<McpxTurn>,
+	path: string,
+	value: unknown,
+): Promise<Written> {
+	call.check()
+	const text = JSON.stringify(value, null, 2)
+	if (text === undefined)
+		throw new TypeError('writeJson: the value has no JSON form.')
+	return write(call, 'fs.writeJson', path, `${text}\n`)
+}
+
+/** The entries of a directory (default: the working directory). */
+export async function list(
+	call: Call<McpxTurn>,
+	path?: string,
+): Promise<Entry[]> {
+	call.check()
+	return readdirSync(confine(call.context, path ?? '.'), {
+		withFileTypes: true,
+	}).map((entry) => ({
+		name: entry.name,
+		type: entry.isSymbolicLink()
+			? 'symlink'
+			: entry.isFile()
+				? 'file'
+				: entry.isDirectory()
+					? 'directory'
+					: 'other',
+	}))
+}
+
+/** Whether a path exists. */
+export async function exists(
+	call: Call<McpxTurn>,
+	path: string,
+): Promise<boolean> {
+	call.check()
+	return existsSync(confine(call.context, path))
+}

@@ -10,9 +10,8 @@ import type {
 
 import { authFromBearerValues } from './bearer'
 import { authorizationChallenge, listMcpServer } from './mcp-client'
-import { assignCommandNames } from './names'
 
-export type DiscoverServerOptions = {
+type DiscoverServerOptions = {
 	name: string
 } & (
 	| {
@@ -58,14 +57,14 @@ export async function discoverServer(
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
 		// The challenge, not a probe, says the server wants OAuth (ADR 0009); the
-		// Runtime's @server.add goes on to sign in (ADR 0010).
+		// Runtime's server.add goes on to sign in (ADR 0010).
 		if (!configuredAuth && authorizationChallenge(error)) {
 			server.auth = { kind: 'oauth' }
 			return {
 				server,
 				status: 'auth-required',
 				message:
-					'Authentication is required before tool schemas can be listed. Run `mcpx @account.login` to sign in.',
+					'Authentication is required before tool schemas can be listed. Run `mcpx account.login` to sign in.',
 			}
 		}
 		if (configuredAuth && authorizationChallenge(error)) {
@@ -124,13 +123,8 @@ export function observedSchema(
 }
 
 function normalizeTools(tools: McpTool[]): ToolDefinition[] {
-	const names = tools.map((tool) => tool.name)
-	const commandNames = assignCommandNames(names)
 	return tools.map((tool) => {
-		const normalized: ToolDefinition = {
-			name: tool.name,
-			commandName: commandNames.get(tool.name) ?? tool.name,
-		}
+		const normalized: ToolDefinition = { name: tool.name }
 		if (tool.title) normalized.title = tool.title
 		if (tool.description) normalized.description = tool.description
 		if (isJsonSchema(tool.inputSchema))

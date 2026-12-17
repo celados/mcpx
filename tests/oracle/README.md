@@ -12,13 +12,13 @@ description: >
 
 | Suite                                               | Owned Production Targets                                                                                                                 | Properties |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `tests/oracle/names.oracle.ts`                      | `src/names.ts` (`assertServerName`, `assertAccountName`, `toCommandName`, `assignCommandNames`)                                          | 3          |
+| `tests/oracle/names.oracle.ts`                      | `src/names.ts` (`assertServerName`, `assertAccountName`, `toJsName`, `isJsName`, `assignJsNames`)                                        | 3          |
 | `tests/oracle/runtime-protocol.oracle.ts`           | `src/runtime-protocol.ts` (`RuntimeConnectionState.accept`, `createHello`, `parseRuntimeIntent`, `isRuntimeInputFrame`)                  | 3          |
 | `tests/oracle/authentication-coordinator.oracle.ts` | `src/authentication-coordinator.ts` (`AuthenticationCoordinator.*`), `src/runtime-authentication.ts` (`RuntimeAuthentication.authorize`) | 3          |
 
 ## Production Bugs Caught (RED -> GREEN Evidence)
 
-1. **`src/names.ts#assignCommandNames` — falsy empty-string collision bypass**
+1. **`src/names.ts#assignCommandNames` (removed in 1.0; superseded by `assignJsNames`) — falsy empty-string collision bypass**
    - **Pre-fix RED**: `names.command-normalization-and-assignment` failed at checkpoint `assignment` on constructed witness `["", "tool"]` and shrunk random counterexample `["", " "]` (seed `384334424`, path `96:1:3:2`): production returned `{ ok: true, entries: [["", "tool"], ["tool", "tool"]] }` instead of throwing a collision error because `if (!existing)` treated `""` as missing.
    - **Fix**: Replaced `if (!existing)` with `if (existing === undefined)` and removed unreachable duplicate `result.set(toolName, base)` on exact duplicates.
 2. **`src/authentication-coordinator.ts#AuthenticationCoordinator.join` — pre-disconnected sole caller launched flow**
@@ -60,7 +60,7 @@ _(Note: 1 `unowned` warning on `<module>` private field initializer `#accepting 
 - **ORC-007 (Dual-seed & replay)**: All properties run through `oracleProperty` with `fixedSeeds: [42, 1337]` and random exploration.
 - **ORC-008 / ORC-009 (Minimality & vocabulary)**: Models retain only continuation-distinguishing state and use `GLOSSARY.md` terms (`Credential Identity`, `Authentication Flow`, `Caller Input`).
 - **ORC-010 (Failure fidelity & cleanup)**: Drivers release fake clocks and close coordinators in `finally` blocks; synchronous/async errors are captured as observations.
-- **ORC-011 (Second formulation)**: `names.command-normalization-and-assignment` pairs canonical model comparison with idempotency relation; not triggered for the remaining single-authority state machines.
+- **ORC-011 (Second formulation)**: `names.js-name-assignment` pairs canonical model comparison with validity, injectivity and input-order-independence relations; not triggered for the remaining single-authority state machines.
 - **ORC-012 (Review evidence)**: Recorded in this versioned file tied to the reviewed commit.
 - **ORC-013 (Boundary witnesses)**: Length 64/65, prototype keys, `""` vs `"tool"`, `buffer`/`discard`/`pinned`, URL-only HTTP `addServer`, non-empty `syncSchemas` without `account`, pre-disconnect, and queued-before-disconnect TOCTOU boundaries are locked in `constructed` histories.
 - **ORC-014 (Controlled-premise handoff)**: `runtime-authentication.aborted-grant-write-fence` provides the receiving witness bridging `AuthenticationCoordinator` abort signals to real `RuntimeAuthentication.#grantStore` transactional writes.

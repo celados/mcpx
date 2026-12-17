@@ -128,13 +128,13 @@ export type RuntimeIntent =
 	| { requestId: string; op: 'status' }
 	| { requestId: string; op: 'stop' }
 
-export type RuntimeHello = {
+type RuntimeHello = {
 	kind: 'hello'
 	protocolVersion: number
 	clientVersion: string
 }
 
-export type RuntimeConnectionAcceptance =
+type RuntimeConnectionAcceptance =
 	| { kind: 'hello' }
 	| { kind: 'intent'; intent: RuntimeIntent }
 	| { kind: 'error'; error: RuntimeError }

@@ -1,5 +1,23 @@
 # Agent instructions
 
+## Architecture
+
+mcpx 1.0 is a static argc CLI (`src/index.ts`, `defineArgc`) plus a stateless
+REPL (`@celados/argc-repl`, `sessions: false`) over the user's MCP servers. The
+MCP Runtime (`mcpxd`, `src/runtime*.ts`) owns sessions, credentials, accounts
+and the schema cache; the CLI reaches it only through `src/runtime-access.ts`.
+Map and conventions: `README.md` (Development) and `GLOSSARY.md`.
+
+- No per-tool CLI commands and no `@`-prefixed control commands: tools are
+  REPL functions (`src/repl/servers.ts`), discovery is `server.list` and
+  `tool.{list,search,peek}` (`src/commands/`), all reading one projection
+  (`src/catalog.ts`).
+- REPL modules in `src/repl/` export the guest contract: `fs.ts` exports are
+  projected into `fs.d.ts` by the build, so keep their types ESNext-only.
+- Build with `bun run build` (`build.vite.config.ts`); docs and REPL bindings
+  only exist in the built bundle. Source runs (`bun src/main.ts`) run every
+  command except `--help` / `@doc.*`.
+
 ## Agent skills
 
 ### Issue tracker

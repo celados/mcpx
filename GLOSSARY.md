@@ -18,6 +18,18 @@ _Avoid_: Daemon, session manager, connection pool when referring to the whole au
 A short-lived command interface that submits intent to the MCP Runtime and renders its response.
 _Avoid_: Client control plane, auth owner
 
+**REPL Mount**:
+The per-turn projection of the registry snapshot into guest functions `mcpx.<server>.<tool>(input?, opts?)`: one dynamic pack built from cached tool definitions, never compiled. Discovery commands (`server.list`, `tool.*`) read the same projection, so the name `tool.peek` prints is the name the REPL binds.
+_Avoid_: Command tree, router
+
+**JS Name**:
+The identifier a server or tool has in the REPL: `-` and other non-identifier characters read as `_`, a digit-leading tool gets `t_`, collisions take ordered `_2` suffixes, and `fs` is reserved for `mcpx.fs`.
+_Avoid_: Command name, alias
+
+**Tool Effect**:
+What a tool's annotations say it does: `read` (`readOnlyHint: true`), `write` (`readOnlyHint: false` or `destructiveHint: true`) or `unknown`. Every call that is not a `read` is journaled in `$mcpx.effects`.
+_Avoid_: Side-effect flag, safety level
+
 **Declared Registry**:
 The persistent set of MCP server declarations chosen by the user, excluding credentials and observed runtime state.
 _Avoid_: Runtime registry, session config, schema cache
@@ -31,7 +43,7 @@ A named credential under one server declaration: an OAuth grant or a bearer valu
 _Avoid_: Profile, identity, user, second server
 
 **Account Selection**:
-The declared rule choosing the Account for a Call: `pinned` (one Account, saved), `round-robin` or `random` (over usable Accounts). A Call may override it for itself with `{ _account }` (or `--_account`).
+The declared rule choosing the Account for a Call: `pinned` (one Account, saved), `round-robin` or `random` (over usable Accounts). A Call may override it for itself with the REPL call option `{ account }`.
 _Avoid_: Strategy alone, load balancing, active account
 
 **Credential Identity**:
@@ -43,7 +55,7 @@ A resource server's `401` or `403 insufficient_scope` answer with its `WWW-Authe
 _Avoid_: Auth probe, auth discovery result
 
 **Authentication Flow**:
-One shared attempt to make a Credential Identity usable: a silent token refresh when possible, otherwise browser authorization. Calls, `@server.add`, `@account.add` and `@account.login` join the same flow and wait for its outcome; a refresh-only caller (rotation, background upkeep) never waits on a browser flow; an Authorization Challenge starts or joins it too.
+One shared attempt to make a Credential Identity usable: a silent token refresh when possible, otherwise browser authorization. Calls, `server.add`, `account.add` and `account.login` join the same flow and wait for its outcome; a refresh-only caller (rotation, background upkeep) never waits on a browser flow; an Authorization Challenge starts or joins it too.
 _Avoid_: Per-command login, token retry
 
 **Caller Input**:

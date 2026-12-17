@@ -5,7 +5,6 @@ import path from 'node:path'
 
 import type { McpConnection } from '../src/mcp-client'
 
-import { jsonSchemaToStandardSchema } from '../src/json-schema-standard'
 import { RuntimeAuthentication } from '../src/runtime-authentication'
 import { RuntimeCall } from '../src/runtime-call'
 import { createInMemoryRuntimeCaller } from '../src/runtime-caller'
@@ -69,7 +68,7 @@ describe('Schema upkeep', () => {
 				locked: {
 					url: 'http://127.0.0.1:1/locked',
 					auth: { kind: 'oauth' },
-					tools: [{ name: 'echo', commandName: 'echo' }],
+					tools: [{ name: 'echo' }],
 					discoveredAt: ago(30 * DAY),
 				},
 			},
@@ -146,29 +145,6 @@ describe('Schema upkeep', () => {
 		expect(lists).toBe(2)
 	})
 
-	it('judges a missing required field by the server schema the CLI re-synced', async () => {
-		let resyncs = 0
-		const stale = jsonSchemaToStandardSchema(
-			{ type: 'object', required: ['removed'] },
-			{
-				resync: async () => {
-					resyncs += 1
-					return { type: 'object', required: ['query'] }
-				},
-			},
-		)
-
-		expect(await stale['~standard'].validate({ query: 'x' })).toEqual({
-			value: { query: 'x' },
-		})
-		expect(await stale['~standard'].validate({})).toMatchObject({
-			issues: [{ message: 'Missing required field "query".' }],
-		})
-		// Valid input never asks the server.
-		await stale['~standard'].validate({ removed: 1 })
-		expect(resyncs).toBe(2)
-	})
-
 	function upkeepWith(
 		stores: Awaited<ReturnType<typeof openRuntimeStores>>,
 		listTools: (url: string) => Array<{ name: string }>,
@@ -224,7 +200,7 @@ function server(name: string, discoveredAt: string) {
 	return {
 		url: `http://127.0.0.1:1/${name}`,
 		auth: { kind: 'none' },
-		tools: [{ name: 'echo', commandName: 'echo' }],
+		tools: [{ name: 'echo' }],
 		discoveredAt,
 	}
 }

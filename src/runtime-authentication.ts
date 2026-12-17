@@ -25,11 +25,11 @@ import { AuthenticationCoordinator } from './authentication-coordinator'
 import { authorizeOAuth, InteractionRequired, oauthAccessToken } from './oauth'
 import { AuthorizationUnavailable, RuntimeOperationError } from './runtime-call'
 
-export type AuthorizationProgress = AuthenticationProgress & {
+type AuthorizationProgress = AuthenticationProgress & {
 	serverName: string
 }
 
-export type AuthorizeOptions = {
+type AuthorizeOptions = {
 	/**
 	 * The Account to make usable; the server's primary Account when omitted.
 	 * On a server with no grant yet, the Account its first sign-in creates.
@@ -44,13 +44,13 @@ export type AuthorizeOptions = {
 	 * `reauth-required`; never open a browser. Defaults to `true`.
 	 */
 	interactive?: boolean
-	/** `@account.add`: the sign-in may declare a new Account. */
+	/** `account.add`: the sign-in may declare a new Account. */
 	create?: boolean
 	signal?: AbortSignal
 	onProgress?: (progress: AuthorizationProgress) => void
 }
 
-export type AuthorizeOutcome = 'ready' | 'disconnected'
+type AuthorizeOutcome = 'ready' | 'disconnected'
 
 export class RuntimeAuthentication {
 	readonly #stores: RuntimeStores
@@ -85,7 +85,7 @@ export class RuntimeAuthentication {
 	 * its Credential Identity `(server, account)`: a silent token refresh first,
 	 * then browser authorization when no refresh is possible and the caller is
 	 * interactive. A 401 challenge on a server declared without auth is how
-	 * OAuth is discovered after `@server.add`.
+	 * OAuth is discovered after `server.add`.
 	 */
 	async authorize(
 		serverName: string,
@@ -112,7 +112,7 @@ export class RuntimeAuthentication {
 		)
 			throw new RuntimeOperationError(
 				'operation-failed',
-				`${serverName} does not sign in through OAuth; add or replace a bearer Account with mcpx @account.add.`,
+				`${serverName} does not sign in through OAuth; add or replace a bearer Account with mcpx account.add.`,
 			)
 		if (server.transport === 'stdio') return 'ready'
 
@@ -273,7 +273,7 @@ export class RuntimeAuthentication {
 		if (twin)
 			report({
 				phase: 'notice',
-				message: `account ${account} signed in as the same identity as account ${twin}; sign in again with mcpx @account.login in a private window to use a different account`,
+				message: `account ${account} signed in as the same identity as account ${twin}; sign in again with mcpx account.login in a private window to use a different account`,
 			})
 	}
 
@@ -339,7 +339,7 @@ function authorizationFailure(serverName: string, error: unknown): Error {
 		if (error.code === 'timeout') {
 			return new RuntimeOperationError(
 				'timeout',
-				`Authorization for ${serverName} was not completed within 5 minutes. Retry the command, or run mcpx @account.login.`,
+				`Authorization for ${serverName} was not completed within 5 minutes. Retry the command, or run mcpx account.login.`,
 			)
 		}
 		if (error.code === 'operation-failed')
@@ -395,7 +395,7 @@ function parseManualClient(
 		if (typeof input.reason === 'string' && input.reason) {
 			throw reauthRequired(
 				serverName,
-				`OAuth client credentials must be entered interactively (${input.reason}). Run mcpx @account.login in a terminal`,
+				`OAuth client credentials must be entered interactively (${input.reason}). Run mcpx account.login in a terminal`,
 			)
 		}
 		throw new RuntimeOperationError(

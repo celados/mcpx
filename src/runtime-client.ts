@@ -18,10 +18,15 @@ export async function requestRuntime(
 			request: RuntimeInputRequest,
 			signal: AbortSignal,
 		) => Promise<unknown>
+		/** Aborting closes the connection: the Runtime cancels the Call (ADR 0005). */
+		signal?: AbortSignal
 	} = {},
 ): Promise<unknown> {
+	options.signal?.throwIfAborted()
 	if (options.start ?? true) await ensureDaemon(mainPath)
 	const socket = await connectDaemonSocket()
+	const abort = () => socket.destroy(abortError(options.signal))
+	options.signal?.addEventListener('abort', abort, { once: true })
 	try {
 		const hello = await requestJsonLine(socket, helloMessage())
 		if (!isCompatibleHello(hello)) {
@@ -87,8 +92,18 @@ export async function requestRuntime(
 			writeJsonLine(socket, intent)
 		})
 	} finally {
+		options.signal?.removeEventListener('abort', abort)
 		socket.end()
 	}
+}
+
+function abortError(signal: AbortSignal | undefined): Error {
+	const error = new Error('The call was cancelled.') as Error & {
+		code?: string
+	}
+	error.code = 'cancelled'
+	if (signal?.reason !== undefined) error.cause = signal.reason
+	return error
 }
 
 async function respondToInput(
