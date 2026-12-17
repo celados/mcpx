@@ -1,4 +1,4 @@
-import { domainError } from '@celados/argc'
+import { domainError, inputError } from '@celados/argc'
 import { cancel, isCancel, multiselect } from '@clack/prompts'
 
 import type { RuntimeRegistrySnapshot } from './runtime-stores'
@@ -31,7 +31,7 @@ export async function runSkillCommand(
 
 	if (input.show !== undefined) {
 		if (input.servers !== undefined) {
-			throw domainError(
+			throw inputError(
 				'CONFLICTING_INPUT',
 				'show cannot be combined with servers.',
 				{ hint: 'mcpx @skill-install --help' },
@@ -93,7 +93,7 @@ function normalizeSelectedServers(
 		.filter(Boolean)
 
 	if (selected.length === 0) {
-		throw domainError('SERVER_REQUIRED', 'Select at least one MCP server.', {
+		throw inputError('SERVER_REQUIRED', 'Select at least one MCP server.', {
 			hint: `mcpx @skill-install "{ servers: '<server>,<server>' }"`,
 		})
 	}
@@ -101,7 +101,7 @@ function normalizeSelectedServers(
 	const available = new Set(availableServers)
 	const unknown = selected.filter((server) => !available.has(server))
 	if (unknown.length > 0) {
-		throw domainError(
+		throw inputError(
 			'UNKNOWN_SERVER',
 			`Unknown MCP server(s): ${unknown.join(', ')}`,
 			{ servers: unknown, hint: 'mcpx @doc.toc commands.md' },
@@ -117,7 +117,7 @@ function normalizeShownServer(
 ): string {
 	const server = value.trim()
 	if (server.length === 0 || server.includes(',')) {
-		throw domainError(
+		throw inputError(
 			'SERVER_REQUIRED',
 			'Select exactly one MCP server for show.',
 			{ hint: `mcpx @skill-install "{ show: '<server>' }"` },
@@ -126,7 +126,7 @@ function normalizeShownServer(
 
 	const available = new Set(availableServers)
 	if (!available.has(server)) {
-		throw domainError('UNKNOWN_SERVER', `Unknown MCP server: ${server}`, {
+		throw inputError('UNKNOWN_SERVER', `Unknown MCP server: ${server}`, {
 			servers: [server],
 			hint: 'mcpx @doc.toc commands.md',
 		})

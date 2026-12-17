@@ -107,7 +107,7 @@ mcpx <server>.<tool> @payload.yaml
 
 - Field values are always literal (no per-field \`-\` or \`@path\`). Quote YAML scalars that would retype (\`'1.10'\`, \`'012'\`, \`'true'\`).
 - Default output is agent-optimized YAML (media saved as \`file saved <path>\`). Pass \`_output: 'raw'\` in the input object (or \`--_output raw\`) only when exact server output matters.
-- Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @doc.toc notifications.md\`.
+- Tool results may include \`$notifications\` or a trailing \`$notification:\` line. Ignore them unless the task depends on progress or server events; see \`mcpx @doc.peek notifications.md\`.
 
 Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; for registry and account management (\`@server.*\`, \`@account.*\`) or \`mcpxd\` troubleshooting, start at \`mcpx --help\` and \`mcpx @doc.list\`.
 ${troubleshooting}`
@@ -203,8 +203,8 @@ export function buildServersReferenceMarkdown(
 	// @server.add recipe has to travel with the skill or they cannot reconstruct setup.
 	return `# Project MCP servers
 
-Read this when a listed server is missing from \`mcpx\`, an unknown-server
-error appears, or a call returns \`reauth-required\` /
+Read this when a listed server is missing from \`mcpx\` or has no tools, an
+unknown-server error appears, or a call returns \`REAUTH_REQUIRED\` /
 \`Credentials for <server> must be refreshed\`.
 
 Project-approved servers live in the user's global mcpx registry, not in this
@@ -218,9 +218,19 @@ mcpx @doc.toc commands.md
 \`\`\`
 
 If that command is missing, read [install.md](install.md) first. Otherwise
-compare the listed \`<server>.*\` groups against the project-approved servers in
-\`SKILL.md\` (or probe one directly with \`mcpx <server> --help\`; an absent
-server answers \`UNKNOWN_COMMAND\`).
+compare the listed \`<server>.*\` groups (or \`<server>.<tool>\` entries) against
+the project-approved servers in \`SKILL.md\`, or probe one server directly with
+\`mcpx <server> --help\`. Each server is in one of three states:
+
+- **Not registered** — \`mcpx <server> --help\` answers \`UNKNOWN_COMMAND\`.
+  Register it below.
+- **Registered, no tools cached yet** (usually waiting for sign-in) —
+  \`mcpx <server> --help\` shows \`(no visible commands)\` and
+  \`mcpx @doc.peek 'commands.md::<server>'\` answers \`UNKNOWN_COMMAND\`. Do not
+  re-add it: check \`mcpx @account.list "{ server: '<server>' }"\` and see
+  [Authenticate](#authenticate).
+- **Ready** — \`mcpx @doc.peek 'commands.md::<server>'\` lists its tools and
+  \`mcpx <server>.<tool> --help\` shows one tool's input. Return to the skill.
 
 ## Register missing servers
 
@@ -233,7 +243,7 @@ An ordinary \`mcpx <server>.<tool>\` call refreshes expired OAuth tokens itself.
 When browser authorization is needed — including the first call to a protected
 tool on a server that lists its tools anonymously — the call prints the authorization URL to
 stderr and waits up to 5 minutes; share that URL with the user and let the call
-finish. If a call still returns \`reauth-required\` (for example, a provider
+finish. If a call still returns \`REAUTH_REQUIRED\` (for example, a provider
 that needs a manual OAuth client and no terminal is available), run:
 
 \`\`\`bash
@@ -310,7 +320,7 @@ function projectTroubleshootingSection(): string {
 Stay on Discover/Call unless one of these symptoms appears:
 
 - \`mcpx\` is missing (\`command not found\`, not on \`PATH\`, or \`mcpx --version\` fails) → [references/install.md](references/install.md)
-- A listed server is missing from \`mcpx\`, or a call returns \`reauth-required\` / \`Credentials for … must be refreshed\` → [references/servers.md](references/servers.md)
+- A listed server is missing from \`mcpx\` or lists no tools, or a call returns \`REAUTH_REQUIRED\` / \`Credentials for … must be refreshed\` → [references/servers.md](references/servers.md)
 `
 }
 

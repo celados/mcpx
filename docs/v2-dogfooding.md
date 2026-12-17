@@ -15,7 +15,7 @@ the same CLI path agents use.
 From the repo root:
 
 ```sh
-bun src/main.ts @add "{ name: 'notification-fixture', transport: 'stdio', command: 'bun', args: ['tests/fixtures/notification-mcp-server.mjs'] }"
+bun src/main.ts @server.add "{ server: 'notification-fixture', transport: 'stdio', command: 'bun', args: ['tests/fixtures/notification-mcp-server.mjs'] }"
 ```
 
 Expected output:
@@ -26,10 +26,10 @@ Expected output:
 
 ## Tool Checks
 
-Inspect the kebab-case tool with a quoted selector key:
+Inspect the kebab-case tool's input:
 
 ```sh
-bun src/main.ts @schema notification-fixture.progress-stream
+bun src/main.ts notification-fixture.progress-stream --help
 ```
 
 `progress-stream` emits `notifications/progress` during a call.

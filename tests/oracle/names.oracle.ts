@@ -6,13 +6,17 @@
  * This suite owns the public naming contracts used across the Declared Registry,
  * Credential Store, and CLI router:
  * - `assertServerName(name)` accepts trimmed ASCII identifiers starting with a
- *   letter and containing only `[A-Za-z0-9_-]`.
+ *   letter and containing only `[A-Za-z0-9_-]`, where every `-` joins two
+ *   non-empty segments (no trailing `-`, no `--`): the name must be a valid
+ *   argc command key, or the whole CLI router fails to build.
  * - `assertAccountName(name)` normalizes trimmed input to lowercase, requires
  *   1..64 characters starting with `[a-z0-9]` and using `[a-z0-9._@-]`, and
  *   rejects keys present on `Object.prototype` (prototype-shadowing defense).
  * - `toCommandName(toolName)` produces a canonical non-empty lowercase CLI
- *   command slug (falling back to `'tool'` when no `[a-z0-9_-]` survives),
- *   and is idempotent: `toCommandName(toCommandName(x)) === toCommandName(x)`.
+ *   command slug (falling back to `'tool'` when no `[a-z0-9_-]` survives,
+ *   prefixing `t_` when the slug starts with a digit), is idempotent
+ *   (`toCommandName(toCommandName(x)) === toCommandName(x)`), and always
+ *   yields a valid argc command key.
  * - `assignCommandNames(toolNames)` maps every input tool name to its canonical
  *   command name, allows identical duplicate tool names idempotently, and MUST
  *   reject any two distinct tool names that normalize to the same command name
@@ -76,7 +80,8 @@ function isAccountChar(ch: string): boolean {
 
 /**
  * Independent reference model for `assertServerName`.
- * Avoids regexes: checks trimmed characters explicitly against the allowed set.
+ * Avoids regexes: checks trimmed characters explicitly against the allowed set,
+ * and requires every `-` to sit between two non-dash characters.
  */
 function expectedServerName(raw: string): NameOutcome {
 	const trimmed = raw.trim()
@@ -86,8 +91,26 @@ function expectedServerName(raw: string): NameOutcome {
 	for (let i = 1; i < trimmed.length; i += 1) {
 		const ch = trimmed[i]
 		if (!ch || !isServerChar(ch)) return { ok: false }
+		if (ch === '-' && (i === trimmed.length - 1 || trimmed[i + 1] === '-'))
+			return { ok: false }
 	}
 	return { ok: true, value: trimmed }
+}
+
+/**
+ * Independent model of argc's command-key grammar (`@celados/argc`
+ * `COMMAND_KEY_BODY_RE`): a head char `[A-Za-z_$]`, then `-`-joined non-empty
+ * segments of `[A-Za-z0-9_$]`.
+ */
+function isArgcCommandKey(key: string): boolean {
+	const isBodyChar = (ch: string) =>
+		isAsciiLetter(ch) || ASCII_DIGITS.includes(ch) || ch === '_' || ch === '$'
+	const head = key[0]
+	if (!head || !(isAsciiLetter(head) || head === '_' || head === '$'))
+		return false
+	return key
+		.split('-')
+		.every((segment) => segment.length > 0 && [...segment].every(isBodyChar))
 }
 
 /**
@@ -120,6 +143,12 @@ function expectedAccountName(raw: string): NameOutcome {
  * and falls back to `'tool'` when empty.
  */
 function expectedCommandName(raw: string): string {
+	const slug = commandSlug(raw)
+	if (slug.length === 0) return 'tool'
+	return ASCII_DIGITS.includes(slug[0]!) ? `t_${slug}` : slug
+}
+
+function commandSlug(raw: string): string {
 	const lower = raw.trim().toLowerCase()
 	const out: string[] = []
 	let pendingDash = false
@@ -133,7 +162,7 @@ function expectedCommandName(raw: string): string {
 			pendingDash = true
 		}
 	}
-	return out.length > 0 ? out.join('') : 'tool'
+	return out.join('')
 }
 
 /**
@@ -193,6 +222,9 @@ const serverConstructed: ConstructedHistory<string>[] = [
 	{ name: 'empty', enters: ['empty'], build: () => '' },
 	{ name: 'leading-digit', enters: ['leading-digit'], build: () => '9ab' },
 	{ name: 'invalid-char', enters: ['invalid-char'], build: () => 'a.b' },
+	{ name: 'trailing-dash', enters: ['dangling-dash'], build: () => 'ab-' },
+	{ name: 'double-dash', enters: ['dangling-dash'], build: () => 'a--b' },
+	{ name: 'inner-dash', enters: ['valid'], build: () => 'a-Z_b' },
 ]
 
 oracleProperty<string, NameOutcome>({
@@ -200,7 +232,7 @@ oracleProperty<string, NameOutcome>({
 	owns: ['src/names.ts#assertServerName'],
 	law: {
 		statement:
-			'assertServerName accepts iff trimmed input starts with an ASCII letter and contains only [A-Za-z0-9_-], returning the trimmed string and throwing otherwise.',
+			'assertServerName accepts iff trimmed input starts with an ASCII letter, contains only [A-Za-z0-9_-], and has no trailing or doubled "-" (a valid argc command key), returning the trimmed string and throwing otherwise.',
 		authority: 'GLOSSARY.md (Declared Registry) & src/names.ts public contract',
 		limits:
 			'Covers ASCII identifiers and boundary punctuation/whitespace up to length 16.',
@@ -209,7 +241,14 @@ oracleProperty<string, NameOutcome>({
 		arbitrary: serverNameArb,
 		runs: 200,
 		fixedSeeds: [42, 1337],
-		states: ['valid', 'trimmed', 'empty', 'leading-digit', 'invalid-char'],
+		states: [
+			'valid',
+			'trimmed',
+			'empty',
+			'leading-digit',
+			'invalid-char',
+			'dangling-dash',
+		],
 		constructed: serverConstructed,
 	},
 	model: (name) => expectedServerName(name),
@@ -222,8 +261,12 @@ oracleProperty<string, NameOutcome>({
 			if (trimmed !== name) states.push('trimmed')
 			if (ASCII_DIGITS.includes(trimmed[0] ?? '')) states.push('leading-digit')
 			const res = expectedServerName(name)
+			const charsOk = [...trimmed].every(isServerChar)
 			if (res.ok) states.push('valid')
-			else if (isAsciiLetter(trimmed[0] ?? '')) states.push('invalid-char')
+			else if (isAsciiLetter(trimmed[0] ?? '') && !charsOk)
+				states.push('invalid-char')
+			else if (isAsciiLetter(trimmed[0] ?? '') && charsOk)
+				states.push('dangling-dash')
 		}
 		return states
 	},
@@ -259,6 +302,18 @@ oracleProperty<string, NameOutcome>({
 				trace.map((o) =>
 					o.checkpoint === 'outcome'
 						? { ...o, value: { ok: true, value: '9server' } }
+						: o,
+				),
+		},
+		{
+			name: 'accepts-trailing-dash',
+			law: 'server name validation',
+			difference: 'diverged from contract',
+			history: { constructed: 'trailing-dash' },
+			corrupt: (trace) =>
+				trace.map((o) =>
+					o.checkpoint === 'outcome'
+						? { ...o, value: { ok: true, value: 'ab-' } }
 						: o,
 				),
 		},
@@ -444,6 +499,10 @@ const toolNameArb = fc.oneof(
 			'-lead-trail-',
 			'  --Get::User--  ',
 			'list_items',
+			'2fa_verify',
+			'1password_get',
+			'9',
+			't_9',
 		),
 	},
 )
@@ -468,6 +527,16 @@ const toolListConstructed: ConstructedHistory<string[]>[] = [
 		build: () => ['get_user', 'get_user'],
 	},
 	{
+		name: 'leading-digit-prefixed',
+		enters: ['digit-prefixed', 'accepted'],
+		build: () => ['2fa_verify', '1password_get'],
+	},
+	{
+		name: 'prefixed-collides-with-literal',
+		enters: ['digit-prefixed', 'collision'],
+		build: () => ['9', 't_9'],
+	},
+	{
 		name: 'hyphen-collapse-and-trim',
 		enters: ['accepted', 'hyphen-normalized'],
 		build: () => ['  --Get::User--  ', 'list_items'],
@@ -476,13 +545,18 @@ const toolListConstructed: ConstructedHistory<string[]>[] = [
 
 oracleProperty<
 	string[],
-	{ normalized: string[]; idempotent: boolean[]; assignment: AssignOutcome }
+	{
+		normalized: string[]
+		idempotent: boolean[]
+		argcKeys: boolean[]
+		assignment: AssignOutcome
+	}
 >({
 	id: 'names.command-normalization-and-assignment',
 	owns: ['src/names.ts#toCommandName', 'src/names.ts#assignCommandNames'],
 	law: {
 		statement:
-			'toCommandName normalizes each tool name to its canonical non-empty lowercase slug (fallback "tool") and is idempotent; assignCommandNames maps every tool name to toCommandName(toolName), permits exact duplicates, and throws whenever two distinct tool names map to the same command (including "" vs "tool").',
+			'toCommandName normalizes each tool name to its canonical non-empty lowercase slug (fallback "tool", "t_" before a leading digit), is idempotent and always yields a valid argc command key; assignCommandNames maps every tool name to toCommandName(toolName), permits exact duplicates, and throws whenever two distinct tool names map to the same command (including "" vs "tool").',
 		authority: 'src/names.ts public contract & CLI router uniqueness invariant',
 		limits:
 			'Covers tool name arrays up to length 6 over ASCII/punctuation/whitespace.',
@@ -499,12 +573,14 @@ oracleProperty<
 			'exact-duplicate',
 			'accepted',
 			'hyphen-normalized',
+			'digit-prefixed',
 		],
 		constructed: toolListConstructed,
 	},
 	model: (toolNames) => ({
 		normalized: toolNames.map((t) => expectedCommandName(t)),
 		idempotent: toolNames.map(() => true),
+		argcKeys: toolNames.map(() => true),
 		assignment: expectedAssignCommandNames(toolNames),
 	}),
 	reached: (toolNames) => {
@@ -526,6 +602,8 @@ oracleProperty<
 		}
 		if (new Set(toolNames).size < toolNames.length)
 			states.push('exact-duplicate')
+		if (toolNames.some((t) => ASCII_DIGITS.includes(commandSlug(t)[0] ?? '')))
+			states.push('digit-prefixed')
 		if (
 			toolNames.some(
 				(t) =>
@@ -549,6 +627,10 @@ oracleProperty<
 		)
 		observe('normalized', normalized)
 		observe('idempotent', idempotent)
+		observe(
+			'argcKeys',
+			normalized.map((c) => typeof c === 'string' && isArgcCommandKey(c)),
+		)
 		try {
 			const map = assignCommandNames(toolNames)
 			observe('assignment', {
@@ -579,6 +661,16 @@ oracleProperty<
 			'toCommandName is not idempotent',
 		)
 		if (idemDiff) return idemDiff
+
+		const keys = observations.find((o) => o.checkpoint === 'argcKeys')?.value
+		const keysDiff = differs(
+			'argcKeys',
+			'command key validity',
+			keys,
+			expected.argcKeys,
+			'toCommandName produced a key argc rejects',
+		)
+		if (keysDiff) return keysDiff
 
 		const actualAssign = observations.find(
 			(o) => o.checkpoint === 'assignment',
@@ -613,6 +705,16 @@ oracleProperty<
 								},
 							}
 						: o,
+				),
+		},
+		{
+			name: 'emits-invalid-argc-key',
+			law: 'command key validity',
+			difference: 'argc rejects',
+			history: { constructed: 'leading-digit-prefixed' },
+			corrupt: (trace) =>
+				trace.map((o) =>
+					o.checkpoint === 'argcKeys' ? { ...o, value: [false, false] } : o,
 				),
 		},
 		{

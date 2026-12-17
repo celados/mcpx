@@ -3,9 +3,9 @@
 		{
 			"name": "mcpx",
 			"method": "gh-release",
-			"repo": "AIGC-Hackers/mcpx",
+			"repo": "celados/mcpx",
 			"verify": "mcpx --version",
-			"note": "MCP CLI. Authoritative release source is AIGC-Hackers/mcpx; ethan-huo/mcpx is a dev mirror with no releases."
+			"note": "MCP CLI. Releases are published on celados/mcpx (the old AIGC-Hackers/mcpx name redirects here)."
 		}
 	]
 }

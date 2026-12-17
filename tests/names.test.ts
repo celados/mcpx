@@ -20,6 +20,6 @@ describe('tool command names', () => {
 
 	it('keeps the @ namespace reserved for mcpx control commands', () => {
 		expect(assertServerName('add')).toBe('add')
-		expect(() => assertServerName('@add')).toThrow(/Server name/)
+		expect(() => assertServerName('@add')).toThrow(/Invalid server name/)
 	})
 })

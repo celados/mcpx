@@ -79,6 +79,7 @@ relevant log excerpt at https://github.com/celados/mcpx/issues.
 - How to install or upgrade `mcpxd`. It ships inside `mcpx` and is started on
   demand. Users do not run it directly.
 - IPC protocol details, session key derivation logic, eviction semantics.
-  See the design BDD in `docs/mcpxd-v2-bdd.md` for the contract.
+  The contract is the design BDD `docs/mcpxd-v2-bdd.md` in the source
+  repository: https://github.com/celados/mcpx/blob/main/docs/mcpxd-v2-bdd.md.
 - Configuration knobs (idle TTL, eviction deadline). These are constants in
   the current release.

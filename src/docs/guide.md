@@ -30,11 +30,11 @@ The command surface depends on the registry, so read only the slice you need. `c
 
 - Call as `mcpx <server>.<tool> "<object>"`, or omit the object when the tool takes no arguments (defaults to `{}`). The object is the complete tool input: one quoted token, or the whole object as YAML/JSON5 from `@file` or stdin (`-`).
 - Put multi-line text in a quoted heredoc (`- <<'EOF'`) with `|` block scalars. Field values are literal: no field takes `-` or `@path`. Quote scalars YAML would retype (`'1.10'`, `'012'`, `'true'`). A file or stdin starting with `{` is read as JSON5.
-- Tool results may include `$notifications` (progress, server events). Ignore them unless the task depends on them; format and special cases are in `mcpx @doc.toc notifications.md`.
+- Tool results may include `$notifications` (progress, server events). Ignore them unless the task depends on them; format and special cases: `mcpx @doc.peek notifications.md`.
 
 ## Registering servers — `@server.*`
 
-Only when the user asks. After `@server.add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ server: '<server>' }` to `@server.remove` non-interactively (omitting `server` prompts on TTY). Signatures: `mcpx @doc.peek 'commands.md::@server'`.
+Only when the user asks. After `@server.add`, HTTP and stdio servers behave identically. Register a bearer token as `env:NAME` so the secret stays out of the registry and argv. Always pass `{ server: '<server>' }` to `@server.remove` non-interactively (omitting `server` prompts on TTY). Signatures: `mcpx @server.add --help`, or `mcpx @doc.peek 'commands.md::{@server.add,@server.remove}'`.
 
 ## Accounts — `@account.*`
 

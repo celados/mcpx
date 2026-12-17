@@ -4,6 +4,7 @@ import {
 	defineRouter,
 	domainError,
 	group,
+	inputError,
 	raw,
 	type AnyCommand,
 	type Router,
@@ -34,12 +35,19 @@ import type { RuntimeRegistrySnapshot } from './runtime-stores'
 import type { RegistryView } from './skill-command'
 
 import { accountsOf, selectionOf } from './accounts'
+import { mapRuntimeError, type RuntimeErrorMeta } from './cli-errors'
 import { notificationModeFromEnv } from './daemon-protocol'
 import { daemonOutputEnvelope } from './daemon-result'
 import { runDaemonServer } from './daemon-server'
 import { embedDocs } from './docs.embed.ts' with { type: 'macro' }
 import { jsonSchemaToStandardSchema } from './json-schema-standard'
-import { assertAccountName, assertServerName } from './names'
+import {
+	assertAccountName,
+	assertServerName,
+	isCommandName,
+	isServerName,
+	toCommandName,
+} from './names'
 import { renderOutput, type McpxContext } from './output'
 import { requestRuntime } from './runtime-client'
 import { runSkillCommand } from './skill-command'
@@ -56,10 +64,25 @@ type AddServerInput = {
 	env?: Record<string, string>
 }
 
+type RuntimeRequester = typeof requestRuntime
+
 export type BuildRouterOptions = {
 	cwd?: string
 	mainPath?: string
 	schemas?: SchemaResync
+	/** The Runtime transport; tests inject a fake. */
+	request?: RuntimeRequester
+	/**
+	 * A tool the cache did not know whose resync failed: the command reports
+	 * that failure instead of an unknown-command verdict the server never gave.
+	 */
+	unresolved?: UnresolvedTool
+}
+
+type UnresolvedTool = {
+	serverName: string
+	commandName: string
+	error: Error
 }
 
 function hasStandardJsonSchema(
@@ -269,13 +292,44 @@ export async function runMcpx(
 	// A tool the cache has never seen may be one the server added since: ask
 	// the server before calling it unknown (ADR 0011).
 	const target = toolTarget(argv[0], registry)
+	let unresolved: UnresolvedTool | undefined
 	if (target) {
-		const current = registry
-		// An unreachable server leaves the cached verdict standing.
-		registry = await schemas.resync(target.serverName).catch(() => current)
+		const meta: RuntimeErrorMeta = { server: target.serverName }
+		if (accountOverride) meta.account = accountOverride
+		try {
+			registry = await schemas.resync(target.serverName)
+			// A completed resync records an unreachable server and keeps its cached
+			// verdict; a server that needs sign-in cannot say whether the tool exists.
+			const status = registry.servers[target.serverName]?.refreshStatus
+			if (status?.status === 'reauth-required' && toolTarget(argv[0], registry))
+				unresolved = {
+					...target,
+					error: mapRuntimeError(
+						Object.assign(
+							new Error(
+								status.message ??
+									`${target.serverName} must sign in again before its tools can be listed.`,
+							),
+							{ code: 'reauth-required' },
+						),
+						meta,
+					),
+				}
+		} catch (error) {
+			// Cancelled, timed out, or the Runtime went away: a failure to report,
+			// not a verdict on the tool.
+			unresolved = { ...target, error: mapRuntimeError(error, meta) }
+		}
 	}
 
-	const app = createMcpxCli(buildRouter(registry, { cwd, mainPath, schemas }))
+	const app = createMcpxCli(
+		buildRouter(registry, {
+			cwd,
+			mainPath,
+			schemas,
+			...(unresolved ? { unresolved } : {}),
+		}),
+	)
 
 	return await app.run(argv)
 }
@@ -341,7 +395,9 @@ function toolTarget(
 	const serverName = arg.slice(0, dot)
 	const commandName = arg.slice(dot + 1)
 	const server = registry.servers[serverName]
-	if (!server || !commandName) return undefined
+	// No tool can ever answer to a key argc cannot route.
+	if (!server || !isServerName(serverName) || !isCommandName(commandName))
+		return undefined
 	if (server.tools?.some((tool) => tool.commandName === commandName))
 		return undefined
 	return { serverName, commandName }
@@ -354,6 +410,7 @@ export function buildRouter(
 	const cwd = options.cwd ?? process.cwd()
 	const mainPath = options.mainPath ?? process.argv[1] ?? ''
 	const schemas = options.schemas
+	const request = options.request ?? requestRuntime
 
 	const plainBase = defineBase({
 		jsonSchema: convertToJsonSchema,
@@ -366,10 +423,15 @@ export function buildRouter(
 		.provide(({ input }) => ({
 			output: input._output as McpxContext['output'],
 			runRuntime: (intent: RuntimeIntent, context: McpxContext) =>
-				requestRuntime(intent, mainPath, {
+				request(intent, mainPath, {
 					onEvent: renderRuntimeProgress,
 					onInput: promptForRuntimeInput,
-				}).then((result) => renderOutput(result, context)),
+				}).then(
+					(result) => renderOutput(result, context),
+					(error: unknown) => {
+						throw mapRuntimeError(error, intentMeta(intent))
+					},
+				),
 		}))
 
 	const toolBase = base
@@ -381,7 +443,12 @@ export function buildRouter(
 		}))
 
 	return defineRouter({
-		...buildServerRouter(registry, toolBase, mainPath, schemas),
+		...buildServerRouter(registry, toolBase, {
+			mainPath,
+			request,
+			schemas,
+			unresolved: options.unresolved,
+		}),
 		'@server': group(
 			{
 				description: 'Register and remove global MCP servers.',
@@ -432,7 +499,7 @@ export function buildRouter(
 						const names =
 							rawName === undefined
 								? await promptForServersToRemove(registry)
-								: parseRemoveNames(rawName)
+								: parseRemoveNames(rawName, registry)
 						return ctx.runRuntime(
 							{
 								requestId: crypto.randomUUID(),
@@ -561,7 +628,7 @@ export function buildRouter(
 					},
 					async ({ ctx }) =>
 						await renderOutput(
-							await requestRuntime(
+							await request(
 								{ requestId: crypto.randomUUID(), op: 'status' },
 								mainPath,
 							),
@@ -575,7 +642,7 @@ export function buildRouter(
 					},
 					async ({ ctx }) =>
 						await renderOutput(
-							await requestRuntime(
+							await request(
 								{ requestId: crypto.randomUUID(), op: 'stop' },
 								mainPath,
 								{ start: false },
@@ -621,15 +688,35 @@ type ToolBuilder = {
 function buildServerRouter(
 	registry: RegistryView,
 	toolBase: ToolBuilder,
-	mainPath: string,
-	schemas?: SchemaResync,
+	options: {
+		mainPath: string
+		request: RuntimeRequester
+		schemas: SchemaResync | undefined
+		unresolved: UnresolvedTool | undefined
+	},
 ): Record<string, Router> {
+	const { mainPath, request, schemas, unresolved } = options
 	const servers: Record<string, Router> = {}
 	for (const [serverName, server] of Object.entries(registry.servers)) {
+		// One key argc rejects fails the whole router, `@server.remove` included:
+		// a name written before the grammar tightened is left out, not fatal.
+		if (!isServerName(serverName)) {
+			warn(
+				`server "${serverName}" is hidden: not a valid command name. Remove it: mcpx @server.remove "{ server: '${serverName}' }"`,
+			)
+			continue
+		}
 		const tools = server.tools ?? []
 		const children: Record<string, Router> = {}
 		for (const tool of tools) {
-			children[tool.commandName] = toolBase.command(
+			const commandName = routableCommandName(tool, children)
+			if (!commandName) {
+				warn(
+					`tool "${serverName}.${tool.name}" is hidden: no free valid command name.`,
+				)
+				continue
+			}
+			children[commandName] = toolBase.command(
 				{
 					description: describeTool(tool, serverName),
 					input: jsonSchemaToStandardSchema(
@@ -660,7 +747,7 @@ function buildServerRouter(
 					}
 					let result: unknown
 					try {
-						result = await requestRuntime(
+						result = await request(
 							{
 								requestId: crypto.randomUUID(),
 								op: 'call',
@@ -677,17 +764,25 @@ function buildServerRouter(
 							},
 						)
 					} catch (error) {
-						throw domainError(
+						throw mapRuntimeError(
+							error,
+							{ server: serverName, tool: tool.name, account },
 							'MCP_CALL_FAILED',
-							error instanceof Error ? error.message : String(error),
-							{
-								server: serverName,
-								tool: tool.name,
-								...(account ? { account } : {}),
-							},
 						)
 					}
 					return await renderOutput(runtimeCallOutput(result), context)
+				},
+			)
+		}
+		if (
+			unresolved?.serverName === serverName &&
+			!(unresolved.commandName in children)
+		) {
+			const { error } = unresolved
+			children[unresolved.commandName] = raw(
+				{ description: 'Unresolved tool', visibility: 'hidden' },
+				async () => {
+					throw error
 				},
 			)
 		}
@@ -697,6 +792,33 @@ function buildServerRouter(
 		)
 	}
 	return servers
+}
+
+/**
+ * The cached command key, or — for a cache written before the key grammar
+ * tightened — the key the next refresh will assign, when it is free.
+ */
+function routableCommandName(
+	tool: { name: string; commandName: string },
+	taken: Record<string, Router>,
+): string | undefined {
+	if (isCommandName(tool.commandName) && !(tool.commandName in taken))
+		return tool.commandName
+	const renamed = toCommandName(tool.name)
+	return isCommandName(renamed) && !(renamed in taken) ? renamed : undefined
+}
+
+function warn(message: string): void {
+	process.stderr.write(`mcpx: warning: ${message}\n`)
+}
+
+function intentMeta(intent: RuntimeIntent): RuntimeErrorMeta {
+	const meta: RuntimeErrorMeta = {}
+	if ('serverName' in intent && typeof intent.serverName === 'string')
+		meta.server = intent.serverName
+	if ('account' in intent && typeof intent.account === 'string')
+		meta.account = intent.account
+	return meta
 }
 
 // argc already prints the tool count beside the group; this line says what the
@@ -912,7 +1034,7 @@ async function promptForRotatingAccount(
 function addDiscoverOptions(name: string, input: AddServerInput) {
 	if (input.transport === 'stdio' || input.command) {
 		if (!input.command) {
-			throw domainError(
+			throw inputError(
 				'COMMAND_REQUIRED',
 				'Stdio MCP servers require "command".',
 				{ hint: 'mcpx @server.add --help' },
@@ -936,7 +1058,7 @@ function addDiscoverOptions(name: string, input: AddServerInput) {
 	}
 
 	if (!input.url) {
-		throw domainError('URL_REQUIRED', 'HTTP MCP servers require "url".', {
+		throw inputError('URL_REQUIRED', 'HTTP MCP servers require "url".', {
 			hint: 'mcpx @server.add --help',
 		})
 	}
@@ -982,7 +1104,7 @@ async function promptForServersToRemove(
 	}
 
 	if (!process.stdin.isTTY) {
-		throw domainError(
+		throw inputError(
 			'SERVER_REQUIRED',
 			'mcpx @server.remove requires server when not running in an interactive terminal.',
 			{ hint: `mcpx @server.remove "{ server: '<server>' }"` },
@@ -1011,16 +1133,16 @@ async function promptForServersToRemove(
 		throw domainError('CANCELLED', 'Removal cancelled.')
 	}
 
-	return result.map((name) => assertServerName(name))
+	return result
 }
 
-function parseRemoveNames(value: string): string[] {
+function parseRemoveNames(value: string, registry: RegistryView): string[] {
 	const names = value
 		.split(',')
 		.map((entry) => entry.trim())
 		.filter(Boolean)
 	if (names.length === 0) {
-		throw domainError(
+		throw inputError(
 			'SERVER_REQUIRED',
 			'Provide at least one server name to remove.',
 			{ hint: `mcpx @server.remove "{ server: '<server>' }"` },
@@ -1029,7 +1151,8 @@ function parseRemoveNames(value: string): string[] {
 	const seen = new Set<string>()
 	const result: string[] = []
 	for (const name of names) {
-		const normalized = assertServerName(name)
+		// A registered name that predates the key grammar can still be removed.
+		const normalized = name in registry.servers ? name : assertServerName(name)
 		if (seen.has(normalized)) continue
 		seen.add(normalized)
 		result.push(normalized)

@@ -69,7 +69,7 @@ describe('mcpx skill template', () => {
 		expect(content).toContain("mcpx <server>.<tool> '<object>'")
 		expect(content).toContain('mcpx <server>.<tool> @payload.yaml')
 		expect(content).toContain("mcpx <server>.<tool> - <<'EOF'")
-		expect(content).toContain('mcpx @doc.toc notifications.md')
+		expect(content).toContain('mcpx @doc.peek notifications.md')
 		expect(content).toContain('mcpx --help')
 		expect(content).not.toMatch(/@schema|@search|mcpx @skill\b(?!-)/)
 		expect(content).toContain('## Troubleshooting')

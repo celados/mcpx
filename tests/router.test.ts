@@ -74,6 +74,152 @@ async function captureCliRun(
 	}
 }
 
+type RuntimeRequest = NonNullable<Parameters<typeof buildRouter>[1]>['request']
+
+/** A Runtime transport that records intents and answers with `respond`. */
+function fakeRuntime(respond: (intent: { op: string }) => unknown) {
+	const intents: Array<Record<string, unknown>> = []
+	const request = (async (intent: Record<string, unknown>) => {
+		intents.push(intent)
+		return respond(intent as { op: string })
+	}) as unknown as RuntimeRequest
+	return { intents, request }
+}
+
+function runtimeFailure(code: string, message: string): Error {
+	return Object.assign(new Error(message), { code })
+}
+
+const echoServer = (tools: Array<{ name: string; commandName: string }>) => ({
+	url: 'https://srv.example.test/mcp',
+	auth: { kind: 'none' as const },
+	tools: tools.map((tool) => ({ ...tool, inputSchema: { type: 'object' } })),
+})
+
+describe('router error contract', () => {
+	it('rejects a server name argc cannot route before any side effect', async () => {
+		const runtime = fakeRuntime(() => ({}))
+		for (const server of ['foo-', 'a--b']) {
+			const result = await captureCliRun(
+				buildRouter({ servers: {} }, { request: runtime.request }),
+				[
+					'@server.add',
+					`{ server: '${server}', url: 'https://x.example.test/mcp' }`,
+				],
+			)
+			expect(result.exitCode).toBe(64)
+			expect(result.stdout).toContain('code: INVALID_SERVER_NAME')
+		}
+		expect(runtime.intents).toEqual([])
+	})
+
+	it('reports missing @server.add fields as input errors (exit 64, stdout)', async () => {
+		const result = await captureCliRun(buildRouter({ servers: {} }), [
+			'@server.add',
+			"{ server: 'posthog' }",
+		])
+		expect(result.exitCode).toBe(64)
+		expect(result.stdout).toContain('code: URL_REQUIRED')
+	})
+
+	it('keeps a dirty cache from locking the CLI and lets @server.remove clear it', async () => {
+		const runtime = fakeRuntime(() => ({ server: 'foo-', removed: true }))
+		const registry = {
+			servers: {
+				'foo-': echoServer([]),
+				ok: echoServer([
+					// Cached before tool command keys had to start with a letter.
+					{ name: '2fa_verify', commandName: '2fa_verify' },
+					{ name: 'echo', commandName: 'echo' },
+				]),
+			},
+		} as unknown as RegistryView
+		let warnings = ''
+		const origStderr = process.stderr.write.bind(process.stderr)
+		process.stderr.write = ((chunk: string) => {
+			warnings += chunk
+			return true
+		}) as typeof process.stderr.write
+		let router: ReturnType<typeof buildRouter>
+		try {
+			router = buildRouter(registry, { request: runtime.request })
+		} finally {
+			process.stderr.write = origStderr
+		}
+		expect(warnings).toContain('server "foo-" is hidden')
+
+		const help = await captureCliRun(router, ['--help'])
+		expect(help.exitCode).toBe(0)
+
+		const tools = await captureCliRun(router, ['ok', '--help'])
+		expect(tools.exitCode).toBe(0)
+		expect(tools.stdout).toContain('t_2fa_verify')
+
+		const removed = await captureCliRun(router, [
+			'@server.remove',
+			"{ server: 'foo-' }",
+		])
+		expect(removed.exitCode).toBe(0)
+		expect(runtime.intents).toMatchObject([
+			{ op: 'removeServers', serverNames: ['foo-'] },
+		])
+	})
+
+	it('maps a reauth-required tool call to REAUTH_REQUIRED with a sign-in hint', async () => {
+		const runtime = fakeRuntime(() => {
+			throw runtimeFailure('reauth-required', 'Sign in to srv again.')
+		})
+		const router = buildRouter(
+			{ servers: { srv: echoServer([{ name: 'echo', commandName: 'echo' }]) } },
+			{ request: runtime.request },
+		)
+		const result = await captureCliRun(router, ['srv.echo'])
+		expect(result.exitCode).toBe(1)
+		expect(result.stderr).toContain('code: REAUTH_REQUIRED')
+		expect(result.stderr).toContain('server: srv')
+		// The hint is the runnable command (YAML-quoted on the error header).
+		expect(result.stderr).toContain(
+			`hint: "mcpx @account.login \\"{ server: 'srv' }\\""`,
+		)
+	})
+
+	it('maps a Runtime timeout to a retryable MCP_TIMEOUT', async () => {
+		const runtime = fakeRuntime(() => {
+			throw runtimeFailure('timeout', 'The call timed out.')
+		})
+		const router = buildRouter(
+			{ servers: { srv: echoServer([{ name: 'echo', commandName: 'echo' }]) } },
+			{ request: runtime.request },
+		)
+		const result = await captureCliRun(router, ['srv.echo'])
+		expect(result.exitCode).toBe(1)
+		expect(result.stderr).toContain('code: MCP_TIMEOUT')
+		expect(result.stderr).toContain('retryable: true')
+	})
+
+	it('reports an unresolved tool as its resync failure, not UNKNOWN_COMMAND', async () => {
+		const router = buildRouter(
+			{ servers: { srv: echoServer([]) } },
+			{
+				unresolved: {
+					serverName: 'srv',
+					commandName: 'fresh',
+					error: Object.assign(new Error('MCP Runtime is stopping.'), {
+						code: 'cancelled',
+					}),
+				},
+			},
+		)
+		const result = await captureCliRun(router, ['srv.fresh'])
+		expect(result.exitCode).toBe(1)
+		expect(result.stdout).not.toContain('UNKNOWN_COMMAND')
+		expect(result.stderr).toContain('MCP Runtime is stopping.')
+		// The placeholder never shows up in discovery.
+		const listing = await captureCliRun(router, ['srv', '--help'])
+		expect(listing.stdout).not.toContain('fresh')
+	})
+})
+
 describe('router', () => {
 	it('keeps mcpx control commands under the @ namespace', () => {
 		const router = __test.buildRouter({

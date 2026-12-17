@@ -257,7 +257,7 @@ OAuth credentials repair themselves during ordinary tool calls:
   calls for the same server share one authorization.
 
 Providers that need a manual OAuth client can only prompt in an interactive
-terminal; without one, the call fails immediately with `reauth-required` and
+terminal; without one, the call fails immediately with `REAUTH_REQUIRED` and
 `mcpx @account.login "{ server: '<server>' }"` must be run in a terminal.
 
 Tool calls use a 5 minute request timeout by default. Set

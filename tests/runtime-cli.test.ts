@@ -143,10 +143,13 @@ describe('Runtime CLI adapter lifecycle', () => {
 		const refreshResult = await waitForExit(refresh)
 
 		expect(stopped.exitCode).toBe(0)
-		// The stop cancels the resync of the uncached tool, so the cached verdict
-		// stands (ADR 0011): an unknown command, a usage error (exit 64).
-		expect(refreshResult.exitCode).toBe(64)
-		expect(refreshResult.stdout).toContain('code: UNKNOWN_COMMAND')
+		// The stop cancels the resync of the uncached tool: a runtime failure on
+		// stderr (exit 1), never an unknown-command verdict the server never gave.
+		expect(refreshResult.exitCode).toBe(1)
+		expect(refreshResult.stdout).toBe('')
+		expect(refreshResult.stderr).toContain('$mcpx:\n  error:\n')
+		expect(refreshResult.stderr).toContain('code: CANCELLED')
+		expect(refreshResult.stderr).toContain('server: controlled')
 		expect(isAlive(refresh.pid)).toBe(false)
 	}, 10_000)
 

@@ -24,6 +24,7 @@ describe('notification fixture dogfood', () => {
 		await fs.rm(home, { recursive: true, force: true })
 	})
 
+	// Spawns ~15 CLI processes in sequence: the 5 s default is too tight on a loaded host.
 	it('covers notification rendering, schema write-back, and daemon status through the CLI', async () => {
 		const added = await runMcpx([
 			'@server.add',
@@ -218,7 +219,7 @@ describe('notification fixture dogfood', () => {
 			),
 		)
 		expect(registry.servers).toEqual({})
-	})
+	}, 30_000)
 })
 
 function parseMcpxOutput(stdout: string): {
