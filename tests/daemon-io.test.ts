@@ -10,7 +10,11 @@ import { requestJsonLine } from '../src/daemon-io'
 async function silentPeer() {
 	const dir = await fs.mkdtemp(path.join(tmpdir(), 'mcpx-io-'))
 	const socketPath = path.join(dir, 's.sock')
-	const server = net.createServer(() => {})
+	const peers = new Set<net.Socket>()
+	const server = net.createServer((conn) => {
+		peers.add(conn)
+		conn.on('close', () => peers.delete(conn))
+	})
 	await new Promise<void>((resolve) => server.listen(socketPath, resolve))
 	const socket = await new Promise<net.Socket>((resolve) => {
 		const client = net.createConnection(socketPath, () => resolve(client))
@@ -19,6 +23,7 @@ async function silentPeer() {
 		socket,
 		close: async () => {
 			socket.destroy()
+			for (const conn of peers) conn.destroy()
 			await new Promise((resolve) => server.close(resolve))
 			await fs.rm(dir, { recursive: true, force: true })
 		},
