@@ -224,7 +224,7 @@ The CLI is one `defineArgc` declaration in `src/index.ts`: command groups in
 `src/commands/`, the REPL slot (`@celados/argc-repl`, `sessions: false`) with
 `src/repl/host.ts`, the static `src/repl/fs.ts` module and the per-turn server
 pack built in `src/repl/servers.ts`. The build compiles `src/docs/*.md`,
-`commands.md`, `repl.md` and `fs.d.ts` into the bundle. The daemon is
+`commands.md` and `fs.d.ts` into the bundle. The daemon is
 `src/runtime*.ts`; the CLI reaches it only through `src/runtime-access.ts`.
 
 ## License

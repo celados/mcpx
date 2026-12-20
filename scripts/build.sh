@@ -12,7 +12,7 @@ usage() {
 Usage: scripts/build.sh [--bump patch|minor|major] [--outfile PATH]
 
 Build the mcpx executable Bun bundle (vp build -c build.vite.config.ts): argc
-compiles the guides, commands.md, repl.md and the REPL modules' .d.ts and
+compiles the guides, commands.md and the REPL modules' .d.ts and
 bindings into it.
 
 Options:

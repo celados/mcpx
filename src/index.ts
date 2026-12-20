@@ -28,20 +28,19 @@ JS
 Results are data (JSON parsed, media saved as \`{ kind: 'file', path }\`); \`opts\`: \`{ account }\` for one call, \`{ raw: true }\` for the MCP result. Writes and unannotated tools are listed in \`$mcpx.effects\`; never resend an \`unknown\` one before re-reading remote state. Registration and sign-in (\`server.add\`, \`account.*\`) are the user's: stop and ask. Guide: \`mcpx @doc.peek guide.md\`.`,
 	docs: ['./docs/*.md'],
 	commands: {
+		repl: createRepl({
+			sessions: false,
+			host: () => import('./repl/host.ts'),
+			modules: {
+				fs: () => import('./repl/fs.ts'),
+			},
+			dynamicModules: () =>
+				import('./repl/servers.ts').then((servers) => servers.mountServers()),
+		}),
 		server: () => import('./commands/server.ts'),
 		tool: () => import('./commands/tool.ts'),
 		account: () => import('./commands/account.ts'),
 		daemon: () => import('./commands/daemon.ts'),
 		skill: () => import('./commands/skill.ts'),
 	},
-	repl: createRepl({
-		root: 'mcpx',
-		sessions: false,
-		host: () => import('./repl/host.ts'),
-		modules: {
-			fs: () => import('./repl/fs.ts'),
-		},
-		dynamicModules: () =>
-			import('./repl/servers.ts').then((servers) => servers.mountServers()),
-	}),
 })
