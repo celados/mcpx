@@ -235,7 +235,10 @@ export async function mountServers(): Promise<{ packs: DynamicPack[] }> {
 					)
 				},
 				// Its effect is unknown until the server answers: it may journal one.
-				{ ref: `${server?.name ?? name}::${tool}`, effect: 'write' },
+				{
+					ref: `servers/${server?.name ?? name}.d.ts::${tool}`,
+					effect: 'write',
+				},
 			)
 		}
 	}
@@ -249,15 +252,22 @@ export async function mountServers(): Promise<{ packs: DynamicPack[] }> {
 			{
 				prefix: 'servers/',
 				modules,
-				bindings: { version: 1, fingerprint, ops, handles: [] },
+				bindings: {
+					version: 2,
+					root: 'mcpx',
+					docPrefix: 'servers/',
+					fingerprint,
+					ops,
+					handles: [],
+				},
 			},
 		],
 	}
 }
 
-/** `<server>::<tool>`: what `host.docHint` turns into a `tool.peek`. */
+/** `servers/<server>.d.ts::<tool>`: what `host.docHint` turns into a `tool.peek`. */
 function refOf(tool: CatalogTool): string {
-	return `${tool.server}::${tool.name}`
+	return `servers/${tool.server}.d.ts::${tool.name}`
 }
 
 function accountOf(opts: CallOptions | undefined): string | undefined {
@@ -450,7 +460,10 @@ function disclose(
  * (`fs.d.ts::writeFile`) keep `@doc.peek`.
  */
 export function serverDocHint(ref: string): string | undefined {
-	const match = /^(.+?)::(.+)$/.exec(ref)
-	if (!match || /\.(?:d\.ts|md)$/.test(match[1]!)) return undefined
-	return `mcpx tool.peek "{ server: '${match[1]}', tools: ['${match[2]}'] }"`
+	const match = /^(servers\/)?(.+?)::(.+)$/.exec(ref)
+	if (!match) return undefined
+	const module = match[2]!
+	if (!match[1] && /\.(?:d\.ts|md)$/.test(module)) return undefined
+	const server = module.replace(/\.d\.ts$/, '')
+	return `mcpx tool.peek "{ server: '${server}', tools: ['${match[3]}'] }"`
 }

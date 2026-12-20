@@ -1,6 +1,6 @@
 // `bun run build`: the release `dist/mcpx`, one executable Bun bundle. Kept
 // apart from vite.config.ts (lint/format) so checks never pay for the build.
-// argc's plugin compiles src/docs, commands.md, repl.md and the REPL modules'
+// argc's plugin compiles src/docs, commands.md and the REPL modules'
 // `.d.ts` + bindings into the bundle; command groups and REPL modules stay
 // lazily evaluated.
 import { argc } from '@celados/argc/vite'
