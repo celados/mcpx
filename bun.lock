@@ -6,7 +6,7 @@
       "name": "mcpx",
       "dependencies": {
         "@celados/argc": "^19.1.0",
-        "@celados/argc-repl": "^3.0.0",
+        "@celados/argc-repl": "^3.1.0",
         "@clack/prompts": "^1.2.0",
         "@modelcontextprotocol/client": "^2.4.0",
         "@valibot/to-json-schema": "^1.8.1",
@@ -39,7 +39,7 @@
 
     "@celados/argc": ["@celados/argc@19.1.0", "https://npm.celados.com/@celados/argc/-/@celados/argc-19.1.0.tgz", { "dependencies": { "json5": "^2.2.3", "oxc-parser": "^0.163.0", "yaml": "^2.9.1" }, "peerDependencies": { "@standard-schema/spec": "^1.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-BKdjR2hnxjIPL8UAHRM9FN0vx9Yj7ka0ALn+oEx3Zot51XEGur2XIj7S2PBVLPvtO6oDpzQG0sVcuOiJ3s2lzg=="],
 
-    "@celados/argc-repl": ["@celados/argc-repl@3.0.0", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-3.0.0.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^19.1.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-MKz7NVy6SlqsRqARC6IiOAZYxXK9ZJsNn2tuy3ca8ziWTed/873GI3bWY2W8Q43Qn8ItuKzTcP2CQBxnewZkng=="],
+    "@celados/argc-repl": ["@celados/argc-repl@3.1.0", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-3.1.0.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^19.1.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-1LlOak5dqxbCeWPSQrsqHenysZJSfga5F29dcKGUo3IRE26F7+hKH8o7dUQsZNy68dp7zaFCY/+Jzs8FzsWSsA=="],
 
     "@celados/harness": ["@celados/harness@0.3.8", "https://npm.celados.com/@celados/harness/-/@celados/harness-0.3.8.tgz", { "peerDependencies": { "@convex-dev/eslint-plugin": ">=6.0.1", "@stylexjs/eslint-plugin": ">=0.19.0", "eslint-plugin-solid": ">=0.20.1", "fallow": ">=3.58.0", "tsrs": ">=7.1.0-rc.5", "vite-plus": ">=1.11.0" }, "optionalPeers": ["@convex-dev/eslint-plugin", "@stylexjs/eslint-plugin", "eslint-plugin-solid"], "bin": { "harness": "dist/cli.mjs" } }, "sha512-TAvBBWUvhFFQHli2Auf1MCnHOgqhxqvimVYWLicAiUuLpBaK9n9r0YRcyYtEmjy26hvAhAVnYwn5MAiJ/SEORw=="],
 

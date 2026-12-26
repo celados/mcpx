@@ -99,7 +99,7 @@ A tool's effect comes from its MCP annotations: `readOnlyHint: true` is
 `read`; `readOnlyHint: false` or `destructiveHint: true` is `write`; a tool that
 says neither is `unknown`. Every call that is not a `read` is journaled
 with its outcome (`applied`, `rejected`, `unknown`) in the run's record,
-`~/.cache/mcpx/repl/exec_<n>.yaml`; `$mcpx.effects` lists the calls when the
+`~/.cache/mcpx/repl/exec_<n>.yaml` (the latest 64 are kept); `$mcpx.effects` lists the calls when the
 program failed or one did not apply. An
 `unknown` receipt means the call may have run — re-read remote state before
 resending it.
