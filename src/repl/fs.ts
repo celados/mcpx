@@ -80,6 +80,26 @@ export async function readJson(
 	return JSON.parse(readCapped(call, path))
 }
 
+/**
+ * Standard or URL-safe base64, padding and line breaks optional. `Buffer.from`
+ * drops what it cannot decode, which would replace a file with less than the
+ * caller passed.
+ */
+function decodeBase64(data: string): Uint8Array {
+	const text = data.replace(/\s+/g, '')
+	const body = text.replace(/=+$/, '')
+	const padding = text.length - body.length
+	const valid =
+		/^(?:[A-Za-z0-9+/]*|[A-Za-z0-9_-]*)$/.test(body) &&
+		body.length % 4 !== 1 &&
+		(padding === 0 || (padding <= 2 && text.length % 4 === 0))
+	if (!valid)
+		throw new ReplError('INVALID_BASE64', 'data is not valid base64.', {
+			hint: "Pass the encoded bytes alone (no `data:` prefix), or drop `encoding: 'base64'` to write text.",
+		})
+	return new Uint8Array(Buffer.from(body, 'base64'))
+}
+
 function write(
 	call: Call<McpxTurn>,
 	op: string,
@@ -113,10 +133,7 @@ export async function writeFile(
 	options?: WriteOptions,
 ): Promise<Written> {
 	call.check()
-	const bytes =
-		options?.encoding === 'base64'
-			? new Uint8Array(Buffer.from(data, 'base64'))
-			: data
+	const bytes = options?.encoding === 'base64' ? decodeBase64(data) : data
 	return write(call, 'fs.writeFile', path, bytes)
 }
 

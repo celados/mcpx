@@ -243,6 +243,31 @@ await mcpx.fs.writeFile('out/b.bin', 'AAEC', { encoding: 'base64' })
 			['fs.writeFile', { path: 'out/b.bin', bytes: 3 }],
 		])
 
+		for (const data of [
+			'AAEC*',
+			'data:image/png;base64,AAEC',
+			'AAECA',
+			'AAE==',
+		])
+			expect(
+				failure(
+					await repl(
+						`await mcpx.fs.writeFile('out/b.bin', ${JSON.stringify(data)}, { encoding: 'base64' })`,
+					),
+				).error.code,
+			).toBe('INVALID_BASE64')
+		expect([...(await fs.readFile(path.join(work, 'out/b.bin')))]).toEqual([
+			0, 1, 2,
+		])
+		reply(
+			await repl(`await mcpx.fs.writeFile('out/url.bin', '-_\\n8=', { encoding: 'base64' })
+await mcpx.fs.writeFile('out/empty.bin', '', { encoding: 'base64' })`),
+		)
+		expect([...(await fs.readFile(path.join(work, 'out/url.bin')))]).toEqual([
+			0xfb, 0xff,
+		])
+		expect((await fs.readFile(path.join(work, 'out/empty.bin'))).length).toBe(0)
+
 		await fs.symlink('/etc', path.join(work, 'escape'))
 		for (const target of ['/etc/hosts', '../x', 'escape/hosts'])
 			expect(
