@@ -305,7 +305,7 @@ function score(
 const EFFECT_NOTE: Record<CatalogTool['effect'], string> = {
 	read: 'read',
 	write: 'write',
-	unknown: 'unknown — no readOnlyHint; journaled as a write in $mcpx.effects',
+	unknown: 'unknown — no readOnlyHint; journaled as a write',
 }
 
 /** Longest description `tool.peek` prints, per tool and per field. */

@@ -10,7 +10,7 @@ const fixturePath = path.join(import.meta.dir, 'fixtures', 'repl-server.mjs')
 type Header = {
 	notices?: string[]
 	warnings?: string[]
-	effects?: Array<{ op: string; status: string; summary?: unknown }>
+	effects?: string[]
 	error?: { code: string; message: string; hint?: string; data?: unknown }
 }
 type Run = { exitCode: number; stdout: string; stderr: string }
@@ -148,7 +148,8 @@ const digits = await mcpx.shapes.t_2fa()
 			'PNG',
 		)
 		// Reads journal nothing; the unannotated get_user counts as a write.
-		expect(header.effects?.map((e) => [e.op, e.status])).toEqual([
+		expect(header.effects).toBeUndefined()
+		expect((await receipts()).map((e) => [e.op, e.status])).toEqual([
 			['shapes.get_user', 'applied'],
 		])
 	})
@@ -214,9 +215,9 @@ const other = await mcpx.team_api.whoami({}, { account: 'bob' })
 			message: 'boom',
 		})
 		expect(failed.effects).toEqual([
-			expect.objectContaining({ op: 'shapes.fail', status: 'unknown' }),
+			'unknown shapes.fail server=shapes tool=fail',
 		])
-		expect(failed.warnings?.[0]).toContain('1 effect(s) unknown')
+		expect(failed.warnings?.[0]).toContain('1 write(s) unknown')
 	})
 
 	it('confines mcpx.fs to the working directory and journals writes', async () => {
@@ -238,7 +239,8 @@ await mcpx.fs.writeFile('out/b.bin', 'AAEC', { encoding: 'base64' })
 			],
 			exists: false,
 		})
-		expect(header.effects?.map((e) => [e.op, e.summary])).toEqual([
+		expect(header.effects).toBeUndefined()
+		expect((await receipts()).map((e) => [e.op, e.summary])).toEqual([
 			['fs.writeJson', { path: 'out/a.json', bytes: 13 }],
 			['fs.writeFile', { path: 'out/b.bin', bytes: 3 }],
 		])
@@ -368,6 +370,18 @@ function failure(
 	// stderr is the machine-readable reply alone: no progress lines to strip.
 	const header = (parseYaml(result.stderr) as { $mcpx: Header }).$mcpx
 	return header as Header & { error: NonNullable<Header['error']> }
+}
+
+/** The receipts of the last program, from its record: a success does not print them. */
+async function receipts(): Promise<
+	Array<{ op: string; status: string; summary?: unknown }>
+> {
+	const dir = path.join(home, '.cache', 'mcpx', 'repl')
+	const last = Math.max(
+		...(await fs.readdir(dir)).map((name) => Number(/\d+/.exec(name)?.[0])),
+	)
+	const text = await fs.readFile(path.join(dir, `exec_${last}.yaml`), 'utf8')
+	return parseYaml(text).effects ?? []
 }
 
 function repl(code: string): Promise<Run> {

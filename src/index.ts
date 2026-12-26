@@ -25,7 +25,7 @@ await mcpx.fs.writeJson('issues.json', issues)
 JS
 \`\`\`
 
-Results are data (JSON parsed, media saved as \`{ kind: 'file', path }\`); \`opts\`: \`{ account }\` for one call, \`{ raw: true }\` for the MCP result. Writes and unannotated tools are listed in \`$mcpx.effects\`; never resend an \`unknown\` one before re-reading remote state. Registration and sign-in (\`server.add\`, \`account.*\`) are the user's: stop and ask. Guide: \`mcpx @doc.peek guide.md\`.`,
+Results are data (JSON parsed, media saved as \`{ kind: 'file', path }\`); \`opts\`: \`{ account }\` for one call, \`{ raw: true }\` for the MCP result. A program that works prints only its result; \`$mcpx.effects\` lists writes and unannotated tools when it failed or one did not apply. Never resend an \`unknown\` one before re-reading remote state. Registration and sign-in (\`server.add\`, \`account.*\`) are the user's: stop and ask. Guide: \`mcpx @doc.peek guide.md\`.`,
 	docs: ['./docs/*.md'],
 	commands: {
 		repl: createRepl({

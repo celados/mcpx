@@ -27,7 +27,7 @@ The identifier a server or tool has in the REPL: `-` and other non-identifier ch
 _Avoid_: Command name, alias
 
 **Tool Effect**:
-What a tool's annotations say it does: `read` (`readOnlyHint: true`), `write` (`readOnlyHint: false` or `destructiveHint: true`) or `unknown`. Every call that is not a `read` is journaled in `$mcpx.effects`.
+What a tool's annotations say it does: `read` (`readOnlyHint: true`), `write` (`readOnlyHint: false` or `destructiveHint: true`) or `unknown`. Every call that is not a `read` is journaled in the run's record (`~/.cache/mcpx/repl/exec_<n>.yaml`), and in `$mcpx.effects` when the run fails or the call does not prove applied.
 _Avoid_: Side-effect flag, safety level
 
 **Declared Registry**:

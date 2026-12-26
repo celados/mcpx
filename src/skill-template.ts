@@ -102,7 +102,7 @@ JS
 - A result is data: \`structuredContent\`, parsed JSON text, plain text, or \`{ kind: 'file', path }\` for saved media.
 - \`opts\`: \`{ account: '<name>' }\` runs one call as that account; \`{ raw: true }\` returns the MCP result untouched.
 - Input is checked against the tool's schema before the call; an \`INVALID_ARGUMENTS\` error names the \`tool.peek\` to read.
-- \`$mcpx.effects\` lists every write and unannotated call; never resend an \`unknown\` one before re-reading remote state.
+- After a failure \`$mcpx.effects\` lists every write and unannotated call; never resend an \`unknown\` one before re-reading remote state.
 - \`mcpx.fs\` reads and writes files inside the working directory (\`mcpx @doc.peek fs.d.ts\`).
 
 Do not hand-edit MCP configuration in this project. Servers live in the user's global mcpx registry; registration and accounts (\`server.*\`, \`account.*\`) are the user's. Start at \`mcpx --help\` for anything else.

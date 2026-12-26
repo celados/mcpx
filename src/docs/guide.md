@@ -36,7 +36,7 @@ JS
 - Input is checked against the tool's schema before the call: `INVALID_ARGUMENTS` names each field and the `tool.peek` to read. Omit the input when the tool takes none.
 - A result is data: `structuredContent`, else parsed JSON text, plain text as a string, media as `{ kind: 'file', path, mimeType, bytes }` (already saved), several content parts as an array. A tool error throws `MCP_TOOL_ERROR`; catch it in code to keep going.
 - `opts`: `{ account: '<name>' }` runs this one call as that account; `{ raw: true }` returns the MCP result untouched (`content`, `structuredContent`, `isError`).
-- `$mcpx.effects` lists every call that is not a read (writes and tools without annotations) and every file write. An `unknown` receipt may have run: re-read remote state before resending.
+- A program that works prints only its result. When it fails, or a write does not apply, `$mcpx.effects` lists every call that is not a read (writes and tools without annotations) and every file write. An `unknown` receipt may have run: re-read remote state before resending.
 - `$mcpx.notices` carries what the call disclosed: which account ran it on multi-account servers, server progress and events, a refreshed tool list. Read `notifications.md` only if the task depends on them.
 - `mcpx.fs` (`mcpx @doc.peek fs.d.ts`) reads and writes inside the working directory only.
 

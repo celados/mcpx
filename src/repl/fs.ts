@@ -1,7 +1,7 @@
 /**
  * @file Files in the working directory. Every path resolves inside it
  * (symlinks included); mcpx's own state is refused with `PATH_DENIED`. Each
- * write is listed in `$mcpx.effects`. Text is UTF-8; pass
+ * write is a receipt (see guide.md). Text is UTF-8; pass
  * `{ encoding: 'base64' }` to write bytes. Reads stop at 2 MB
  * (`FILE_TOO_LARGE`): process a bigger file with your own tools. Media a tool
  * returned is already a file: its `path` is absolute, read it with your own

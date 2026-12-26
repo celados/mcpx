@@ -52,7 +52,7 @@ describe('Runtime CLI adapter lifecycle', () => {
 		const reused = await runCli(echo)
 		expect(reused.exitCode).toBe(0)
 		expect(reused.stderr).toBe('')
-		expect(parseYaml(reused.stdout).output).toBe('echo-ok')
+		expect(parseYaml(reused.stdout)).toBe('echo-ok')
 	}, 10_000)
 
 	it('exits five concurrent success and error CLIs without surviving PIDs', async () => {
@@ -63,7 +63,7 @@ describe('Runtime CLI adapter lifecycle', () => {
 		for (const result of successResults) {
 			expect(result.exitCode).toBe(0)
 			expect(result.stderr).toBe('')
-			expect(parseYaml(result.stdout).output).toBe('echo-ok')
+			expect(parseYaml(result.stdout)).toBe('echo-ok')
 		}
 		for (const child of successes) expect(isAlive(child.pid)).toBe(false)
 

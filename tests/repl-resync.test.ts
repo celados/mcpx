@@ -19,7 +19,7 @@ type Tool = {
 type Header = {
 	notices?: string[]
 	warnings?: string[]
-	effects?: Array<{ op: string; status: string }>
+	effects?: string[]
 	error?: { code: string; message: string; hint?: string }
 }
 type Run = { exitCode: number; stdout: string; stderr: string }
