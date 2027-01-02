@@ -1,5 +1,6 @@
 {
 	"$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+	"minimumVersion": "4.2.0",
 	// Spawned as child processes by the tests and the prototype, or loaded by vitest oracle config.
 	"entry": [
 		// `bun run build` (vp build -c build.vite.config.ts).
@@ -16,4 +17,23 @@
 		// name) is the guest contract argc-repl projects into `<key>.d.ts`.
 		{ "file": "src/repl/fs.ts", "exports": ["*"] },
 	],
+	"audit": {
+		"failOnWeakening": true,
+	},
+	// Fallow 4 lowered these dead-code rules from error to warn; keep them blocking.
+	"rules": {
+		"unused-file": "error",
+		"unresolved-import": "error",
+		"duplicate-export": "error",
+		"unused-enum-member": "error",
+		"unused-class-member": "error",
+		"unresolved-catalog-reference": "error",
+		"misconfigured-dependency-override": "error",
+		"route-collision": "error",
+		"dynamic-segment-name-conflict": "error",
+		"missing-package-target": "error",
+		"unused-package-import": "error",
+		"unconsumed-workspace-export": "error",
+		"unused-return-key": "error",
+	},
 }

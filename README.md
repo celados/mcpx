@@ -217,7 +217,7 @@ missing install or server.
 ## Development
 
 ```bash
-bun run check         # vp check, harness typecheck, fallow dead-code, bun test
+bun run check         # vp check, harness typecheck, fallow --only-analyses dead-code,architecture, bun test
 bun run test:oracles  # Oracle suites (auth coordinator, runtime protocol, names)
 bun run build         # dist/mcpx via vp build -c build.vite.config.ts
 ```

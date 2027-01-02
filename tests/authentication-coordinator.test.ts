@@ -151,8 +151,7 @@ describe('Runtime Authentication Flow coordinator', () => {
 				}),
 			persist: async () => {},
 		})
-		expect(timeout).rejects.toMatchObject({ code: 'timeout' })
-		await timeout.catch(() => {})
+		await expect(timeout).rejects.toMatchObject({ code: 'timeout' })
 
 		const rejected = createInMemoryRuntimeCaller('rejected')
 		const rejection = coordinator.join('oauth:rejected', rejected, {
@@ -161,11 +160,10 @@ describe('Runtime Authentication Flow coordinator', () => {
 			},
 			persist: async () => {},
 		})
-		expect(rejection).rejects.toMatchObject({
+		await expect(rejection).rejects.toMatchObject({
 			code: 'operation-failed',
 			message: 'provider rejected',
 		})
-		await rejection.catch(() => {})
 
 		expect(timeoutResourceOpen).toBe(false)
 		expect(timedOut.frames).toEqual([])

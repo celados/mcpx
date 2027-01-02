@@ -34,7 +34,7 @@ describe('RuntimeCaller', () => {
 	it('rejects mismatched request ids and every frame after a terminal', async () => {
 		const caller = createInMemoryRuntimeCaller('request-1')
 
-		expect(
+		await expect(
 			caller.send({
 				requestId: 'request-2',
 				kind: 'result',
@@ -47,7 +47,7 @@ describe('RuntimeCaller', () => {
 			kind: 'error',
 			error: { code: 'operation-failed', message: 'failed' },
 		})
-		expect(
+		await expect(
 			caller.send({
 				requestId: 'request-1',
 				kind: 'result',
